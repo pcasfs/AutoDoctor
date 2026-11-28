@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="자동차 녹음 파일을 올리고 분석 흐름을 체험하세요.">
+  <title>자동차 소리 진단</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <div class="intro"><h1>자동차 오디오 분석</h1><p>녹음한 소리를 올리고, 점검이 필요한 부분을 확인하세요.</p></div>
+    <section class="card" aria-label="자동차 소리 분석">
+      <ol class="steps"><li class="active" data-step="0">파일 업로드</li><li data-step="1">분석 중</li><li data-step="2">결과 확인</li></ol>
+      <div id="upload-panel">
+        <input type="file" id="file" accept=".wav,.mp3,.m4a,audio/wav,audio/mpeg,audio/mp4,audio/x-m4a" hidden>
+        <button id="drop" class="drop" type="button"><strong>오디오 파일을 여기에 놓으세요</strong><span>또는 클릭해서 파일을 선택하세요</span><span class="formats">WAV · MP3 · M4A / 최대 200MB</span></button>
+        <div id="selected" hidden><div class="file-row"><div><strong id="filename"></strong><span id="filesize"></span></div><button type="button" id="change" class="text-button">바꾸기</button></div><audio id="player" controls preload="metadata"></audio></div>
+        <p id="error" class="error" role="alert" hidden></p>
+        <button id="analyze" class="primary" disabled>분석하기</button>
+        <p class="privacy">파일은 서버에 전송되지 않고 이 브라우저에서만 사용됩니다.</p>
+      </div>
+      <div id="loading-panel" class="loading" hidden><h2>소리를 살펴보고 있어요</h2><p>잠시 후 예시 결과가 표시됩니다.</p><div class="track" role="progressbar" aria-label="데모 분석 진행 중"><div></div></div><p class="loading-note">화면 동작을 보여주는 데모입니다.</p><button id="cancel" class="text-button">취소</button></div>
+      <div id="result-panel" hidden><div class="result-top"><span class="result-label">예시 결과</span><span class="demo-tag">실제 진단 아님</span></div><h2 class="result-title">겉벨트 계통 이상 의심</h2><p class="result-desc">벨트가 미끄러질 때 나타나는 소음과 유사한 특징이 감지된 상황의 예시입니다.</p><div class="inspection"><h3>점검할 부분</h3><ul><li>겉벨트의 마모와 오염</li><li>텐셔너의 장력 상태</li><li>풀리와 베어링 상태</li></ul></div><p class="notice">진단 모델이 연결되지 않아 모든 파일에 같은 예시를 표시합니다. 이 결과는 차량 상태를 판단하는 근거가 아닙니다.</p><button id="reset" class="primary">다른 파일 분석</button></div>
+    </section>
+  </main>
+  <div id="status" class="sr-only" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

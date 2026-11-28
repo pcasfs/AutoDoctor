@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+node_modules/
+.openai/
+recordings/
+datasets/
+*.wav
+*.mp3
+*.m4a
+*.tar.gz
+__pycache__/
+.DS_Store
+Thumbs.db
