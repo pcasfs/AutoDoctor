@@ -1,0 +1,50 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Auto Doctor private files and DynamoDB analysis history",
+  "Parameters": {
+    "AnalysisTableName": {"Type": "String", "Default": "auto-doctor-analyses"},
+    "UploadsTableName": {"Type": "String", "Default": "auto-doctor-uploads"},
+    "FrontendOrigin": {"Type": "String", "Default": "http://localhost:3000"}
+  },
+  "Resources": {
+    "AudioBucket": {
+      "Type": "AWS::S3::Bucket", "DeletionPolicy": "Retain", "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "PublicAccessBlockConfiguration": {"BlockPublicAcls": true, "BlockPublicPolicy": true, "IgnorePublicAcls": true, "RestrictPublicBuckets": true},
+        "BucketEncryption": {"ServerSideEncryptionConfiguration": [{"ServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]},
+        "CorsConfiguration": {"CorsRules": [{"AllowedOrigins": [{"Ref": "FrontendOrigin"}], "AllowedMethods": ["POST"], "AllowedHeaders": ["Content-Type"], "MaxAge": 900}]}
+      }
+    },
+    "Analyses": {
+      "Type": "AWS::DynamoDB::Table", "DeletionPolicy": "Retain", "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "TableName": {"Ref": "AnalysisTableName"}, "BillingMode": "PAY_PER_REQUEST",
+        "AttributeDefinitions": [
+          {"AttributeName": "analysisId", "AttributeType": "S"},
+          {"AttributeName": "vehicleId", "AttributeType": "S"},
+          {"AttributeName": "createdAtId", "AttributeType": "S"},
+          {"AttributeName": "processingStatus", "AttributeType": "S"},
+          {"AttributeName": "leaseUntil", "AttributeType": "N"}
+        ],
+        "KeySchema": [{"AttributeName": "analysisId", "KeyType": "HASH"}],
+        "GlobalSecondaryIndexes": [
+          {"IndexName": "vehicle-history-index", "KeySchema": [{"AttributeName": "vehicleId", "KeyType": "HASH"}, {"AttributeName": "createdAtId", "KeyType": "RANGE"}], "Projection": {"ProjectionType": "ALL"}},
+          {"IndexName": "status-lease-index", "KeySchema": [{"AttributeName": "processingStatus", "KeyType": "HASH"}, {"AttributeName": "leaseUntil", "KeyType": "RANGE"}], "Projection": {"ProjectionType": "ALL"}}
+        ]
+      }
+    },
+    "Uploads": {
+      "Type": "AWS::DynamoDB::Table", "DeletionPolicy": "Retain", "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "TableName": {"Ref": "UploadsTableName"}, "BillingMode": "PAY_PER_REQUEST",
+        "AttributeDefinitions": [{"AttributeName": "uploadId", "AttributeType": "S"}],
+        "KeySchema": [{"AttributeName": "uploadId", "KeyType": "HASH"}]
+      }
+    }
+  },
+  "Outputs": {
+    "S3Bucket": {"Value": {"Ref": "AudioBucket"}},
+    "DynamoDBTable": {"Value": {"Ref": "Analyses"}},
+    "DynamoDBUploadsTable": {"Value": {"Ref": "Uploads"}}
+  }
+}

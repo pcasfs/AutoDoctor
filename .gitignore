@@ -10,5 +10,10 @@ datasets/
 *.m4a
 *.tar.gz
 __pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+backend/data/
+.gs*.txt
 .DS_Store
 Thumbs.db
