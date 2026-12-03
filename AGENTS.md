@@ -2,7 +2,7 @@
 
 These instructions apply to Codex work in this repository. Kiro's separate rules are in `.kiro/`.
 
-After completing a substantial feature implementation or resolving a significant bug, record the work in the existing Notion page [개발](https://app.notion.com/p/42979792fb098075ae02e7fe43a7fe93) before the final response. Use the connected Notion tools. Fetch the page first, preserve its existing content, and append a new entry under the current date in Asia/Seoul. If an entry for that date already exists, add another numbered work item; never replace earlier entries. Do not record routine questions, read-only reviews, formatting changes, or documentation about the logging workflow itself. Do not duplicate an entry already written for the same work.
+After completing a substantial feature implementation or resolving a significant bug, record the work in Notion before the final response. Use the existing [개발](https://app.notion.com/p/42979792fb098075ae02e7fe43a7fe93) page as the index. Fetch it first and find its child page whose title is the current Asia/Seoul date (`YYYY-MM-DD`) or begins with that date followed by a space. If that child exists, fetch it and append a numbered work item, preserving earlier entries. If it does not exist, create a child page under 개발 with `YYYY-MM-DD` as its title and put the first work item there. Never create two pages for the same date or duplicate an entry for the same work. Keep the parent page's existing records intact. Do not record routine questions, read-only reviews, formatting changes, or documentation about the logging workflow itself.
 
 Write about the problem-solving process and decisions, using these ten fields:
 
