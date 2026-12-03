@@ -2,25 +2,48 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="자동차 녹음 파일을 올리고 분석 흐름을 체험하세요.">
-  <title>자동차 소리 진단</title>
+  <meta name="description" content="자동차 소리를 업로드하고 음향 특징 보고서를 확인합니다.">
+  <title>자동차 소리 분석</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <main>
-    <div class="intro"><h1>자동차 오디오 분석</h1><p>녹음한 소리를 올리고, 점검이 필요한 부분을 확인하세요.</p></div>
+    <div class="intro"><h1>자동차 오디오 분석</h1><p>녹음한 소리의 음향 특징을 확인하세요.</p></div>
     <section class="card" aria-label="자동차 소리 분석">
       <ol class="steps"><li class="active" data-step="0">파일 업로드</li><li data-step="1">분석 중</li><li data-step="2">결과 확인</li></ol>
       <div id="upload-panel">
+        <div class="settings">
+          <label>백엔드 API 주소<input id="api-url" type="url" value="http://127.0.0.1:8000" required autocomplete="url"></label>
+          <label>API 키<input id="api-key" type="password" required autocomplete="off" spellcheck="false"></label>
+          <label>차량 ID<input id="vehicle-id" type="text" value="demo-car" required maxlength="64" autocomplete="off"></label>
+          <label>녹음 위치<input id="location" type="text" value="엔진룸 주변" maxlength="100" required></label>
+          <div class="settings-row">
+            <label>엔진 예열 상태<select id="engine-warm"><option value="">알 수 없음</option><option value="true">예열됨</option><option value="false">예열 전</option></select></label>
+            <label>RPM (선택)<input id="rpm" type="number" min="0" max="20000" step="1" inputmode="numeric"></label>
+          </div>
+          <p class="settings-note">현재 백엔드는 공회전(IDLE) 녹음만 받습니다. API 키는 이 화면에만 입력하며 저장하지 않습니다.</p>
+        </div>
         <input type="file" id="file" accept=".wav,.mp3,.m4a,audio/wav,audio/mpeg,audio/mp4,audio/x-m4a" hidden>
-        <button id="drop" class="drop" type="button"><strong>오디오 파일을 여기에 놓으세요</strong><span>또는 클릭해서 파일을 선택하세요</span><span class="formats">WAV · MP3 · M4A / 최대 200MB</span></button>
+        <button id="drop" class="drop" type="button"><strong>오디오 파일을 여기에 놓으세요</strong><span>또는 클릭해서 파일을 선택하세요</span><span class="formats">WAV · MP3 · M4A / 최대 20MiB</span></button>
         <div id="selected" hidden><div class="file-row"><div><strong id="filename"></strong><span id="filesize"></span></div><button type="button" id="change" class="text-button">바꾸기</button></div><audio id="player" controls preload="metadata"></audio></div>
         <p id="error" class="error" role="alert" hidden></p>
-        <button id="analyze" class="primary" disabled>분석하기</button>
-        <p class="privacy">파일은 서버에 전송되지 않고 이 브라우저에서만 사용됩니다.</p>
+        <button id="analyze" class="primary" type="button" disabled>분석하기</button>
+        <p class="privacy">선택한 파일은 백엔드가 제공하는 업로드 주소로 전송됩니다.</p>
       </div>
-      <div id="loading-panel" class="loading" hidden><h2>소리를 살펴보고 있어요</h2><p>잠시 후 예시 결과가 표시됩니다.</p><div class="track" role="progressbar" aria-label="데모 분석 진행 중"><div></div></div><p class="loading-note">화면 동작을 보여주는 데모입니다.</p><button id="cancel" class="text-button">취소</button></div>
-      <div id="result-panel" hidden><div class="result-top"><span class="result-label">예시 결과</span><span class="demo-tag">실제 진단 아님</span></div><h2 class="result-title">겉벨트 계통 이상 의심</h2><p class="result-desc">벨트가 미끄러질 때 나타나는 소음과 유사한 특징이 감지된 상황의 예시입니다.</p><div class="inspection"><h3>점검할 부분</h3><ul><li>겉벨트의 마모와 오염</li><li>텐셔너의 장력 상태</li><li>풀리와 베어링 상태</li></ul></div><p class="notice">진단 모델이 연결되지 않아 모든 파일에 같은 예시를 표시합니다. 이 결과는 차량 상태를 판단하는 근거가 아닙니다.</p><button id="reset" class="primary">다른 파일 분석</button></div>
+      <div id="loading-panel" class="loading" hidden><h2>소리를 살펴보고 있어요</h2><p id="loading-text">파일을 업로드하고 있습니다.</p><div class="track" role="progressbar" aria-label="분석 진행 중"><div></div></div><p class="loading-note">파일과 서버 상태에 따라 시간이 걸릴 수 있습니다.</p><button id="cancel" class="text-button" type="button">화면에서 취소</button></div>
+      <div id="result-panel" hidden>
+        <div class="result-top"><span class="result-label" id="report-provider">보고서</span><span class="demo-tag">차량 고장 진단 아님</span></div>
+        <h2 id="result-title" class="result-title"></h2>
+        <p id="result-summary" class="result-desc"></p>
+        <p id="result-meta" class="result-meta"></p>
+        <div class="inspection"><h3>관찰한 특징</h3><ul id="observed"></ul></div>
+        <div class="inspection"><h3>해석의 한계</h3><ul id="limitations"></ul></div>
+        <div class="inspection"><h3>권장 확인 사항</h3><ul id="checks"></ul></div>
+        <div class="inspection"><h3>이 차량의 최근 분석</h3><ul id="history"></ul><p id="history-note"></p></div>
+        <p class="notice">현재는 검증된 이상 탐지 모델이 연결되지 않아 정상·이상 판정이나 고장 부위 추정을 제공하지 않습니다.</p>
+        <button id="reset" class="primary" type="button">다른 파일 분석</button>
+      </div>
     </section>
   </main>
   <div id="status" class="sr-only" aria-live="polite"></div>
