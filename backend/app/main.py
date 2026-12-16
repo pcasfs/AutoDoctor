@@ -10,11 +10,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import APIKeyHeader
 from fastapi.responses import JSONResponse
 
+from .analyses import AnalysisSubmissionError, submit_analysis
 from .config import Settings
 from .db import Database
 from .dynamo import DynamoDatabase
 from .models import AnalysisRequest, UploadRequest
 from .storage import Storage
+from .uploads import issue_upload
 from .worker import Worker
 
 
@@ -54,9 +56,7 @@ def create_app(settings=None):
 
     @app.post("/uploads", status_code=201, dependencies=secured)
     def create_upload(body: UploadRequest):
-        upload = db.create_upload(body.contentType)
-        return {"uploadId": upload["id"], "maxBytes": settings.max_upload_bytes,
-                "upload": storage.upload_target(upload)}
+        return issue_upload(db, storage, body, settings.max_upload_bytes)
 
     @app.put("/uploads/{upload_id}/content", dependencies=secured)
     async def put_content(upload_id: UUID, request: Request):
@@ -94,17 +94,10 @@ def create_app(settings=None):
 
     @app.post("/analyses", status_code=202, dependencies=secured)
     def analyse(body: AnalysisRequest):
-        upload = db.upload(str(body.uploadId))
-        if not upload:
-            raise HTTPException(404, "UPLOAD_NOT_FOUND")
         try:
-            storage.check(upload)
-            aid = db.enqueue(body)
-        except (ValueError, FileNotFoundError) as exc:
-            raise HTTPException(409, str(exc) if isinstance(exc, ValueError) else "UPLOAD_NOT_READY")
-        except (ClientError, BotoCoreError):
-            raise HTTPException(502, "STORAGE_UNAVAILABLE_OR_UPLOAD_MISSING")
-        return {"analysisId": aid, "statusUrl": f"/analyses/{aid}"}
+            return submit_analysis(db, storage, body)
+        except AnalysisSubmissionError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from exc
 
     @app.get("/analyses/{analysis_id}", dependencies=secured)
     def get_analysis(analysis_id: UUID):

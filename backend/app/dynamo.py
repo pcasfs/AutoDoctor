@@ -14,6 +14,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from .db import now
+from .models import RecordingContext
 
 
 def to_dynamo(value):
@@ -67,7 +68,8 @@ class DynamoDatabase:
             if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
                 raise
             existing = self.table().get_item(Key={"analysisId": aid}, ConsistentRead=True)["Item"]
-            if existing["vehicleId"] != request.vehicleId or existing["recordingContext"] != item["recordingContext"]:
+            if (existing["vehicleId"] != request.vehicleId
+                    or RecordingContext.model_validate(from_dynamo(existing["recordingContext"])) != request.recordingContext):
                 raise ValueError("UPLOAD_ALREADY_USED") from exc
         return aid
 

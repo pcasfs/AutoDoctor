@@ -1,6 +1,7 @@
 import json
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from botocore.stub import Stubber
 
@@ -64,3 +65,39 @@ def test_valid_bedrock_report_preserves_limitations(tmp_path, monkeypatch):
     assert provider == "BEDROCK"
     assert warning is None
     assert len(report["analysisLimitations"]) >= 3
+
+
+@pytest.mark.parametrize("status", [200, 401, 429])
+def test_nxtcloud_haiku_uses_separate_bearer_key_and_validates_report(monkeypatch, status):
+    payload = {"status": "INSUFFICIENT_DATA", "summary": "하이쿠 보고서", "observedFeatures": [],
+               "analysisLimitations": ["정상 기준 없음"], "recommendedChecks": []}
+
+    def mock_post(url, **options):
+        assert url == "https://bedrock.nxtcloud.kr/v1/chat/completions"
+        assert options["headers"] == {"Authorization": "Bearer model-key"}
+        assert options["follow_redirects"] is False
+        request_body = options["json"]
+        assert request_body["model"] == "bedrock-haiku"
+        assert request_body["messages"][0]["role"] == "system"
+        assert json.loads(request_body["messages"][1]["content"])["currentFeatures"]["dominantFrequencyHz"] == 440
+        message = {"choices": [{"message": {"content": "```json\n" + json.dumps(payload) + "\n```"}}]}
+        return httpx.Response(status, json=message, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr("app.report.httpx.post", mock_post)
+    settings = Settings(_env_file=None, report_mode="nxtcloud", api_key="app-key", llm_api_key="model-key")
+    features = {"durationSeconds": 2, "dominantFrequencyHz": 440, "clippingRatio": 0}
+    report, provider, warning = generate_report(features, settings)
+    if status == 200:
+        assert provider == "NXTCLOUD_HAIKU"
+        assert warning is None
+        assert report["summary"] == "하이쿠 보고서"
+        assert len(report["analysisLimitations"]) >= 3
+    else:
+        assert provider == "LOCAL_FALLBACK"
+        assert warning == "REPORT_GENERATION_FAILED"
+        assert report["status"] == "INSUFFICIENT_DATA"
+
+
+def test_nxtcloud_requires_model_key():
+    with pytest.raises(ValueError, match="LLM_API_KEY"):
+        Settings(_env_file=None, report_mode="nxtcloud", api_key="app-key", llm_api_key="")

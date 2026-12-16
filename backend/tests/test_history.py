@@ -79,6 +79,72 @@ def queue_audio(db, storage, vehicle="car-001", frequency=440):
     return db.enqueue(request), request
 
 
+def test_lambda_enqueues_work_and_reads_existing_ec2_worker_result(cloud, monkeypatch):
+    import lambda_handler
+
+    settings, db, storage = cloud
+    monkeypatch.setattr(lambda_handler, "cloud_services", lambda: (db, storage, settings))
+
+    def call(route, body):
+        result = lambda_handler.handler({"version": "2.0", "routeKey": route, "body": json.dumps(body)}, None)
+        return result["statusCode"], json.loads(result["body"])
+
+    def lookup(analysis_id):
+        response = lambda_handler.handler({
+            "version": "2.0", "routeKey": "GET /analyses/{analysisId}",
+            "pathParameters": {"analysisId": analysis_id},
+        }, None)
+        assert response["headers"]["Cache-Control"] == "no-store"
+        return response["statusCode"], json.loads(response["body"])
+
+    assert lookup("not-a-uuid")[0] == 422
+    payload = {"vehicleId": "lambda-demo", "uploadId": "6755c3ae-5a6a-433b-a81f-caa957192e23",
+               "recordingContext": {"operatingState": "IDLE", "targetSystem": "drive_belt_system"}}
+    assert lookup(payload["uploadId"]) == (404, {"detail": "ANALYSIS_NOT_FOUND"})
+    assert call("POST /analyses", payload) == (404, {"detail": "UPLOAD_NOT_FOUND"})
+    status, issued = call("POST /uploads", {"filename": "belt.wav", "contentType": "audio/wav"})
+    assert status == 201
+    payload["uploadId"] = issued["uploadId"]
+    assert call("POST /analyses", payload) == (502, {"detail": "STORAGE_UNAVAILABLE_OR_UPLOAD_MISSING"})
+    storage.s3.put_object(Bucket=settings.s3_bucket, Key=issued["upload"]["fields"]["key"],
+                          Body=wav_bytes(), ContentType="audio/wav")
+
+    status, submitted = call("POST /analyses", payload)
+    assert status == 202
+    analysis_id = submitted["analysisId"]
+    assert submitted["statusUrl"] == f"/analyses/{analysis_id}"
+    assert call("POST /analyses", payload) == (202, submitted)
+    assert call("POST /analyses", {**payload, "vehicleId": "different-car"}) == (409, {"detail": "UPLOAD_ALREADY_USED"})
+    status, pending = lookup(analysis_id)
+    assert status == 200
+    assert pending["status"] == "QUEUED"
+    assert pending["result"] is None
+
+    worker_db = DynamoDatabase(settings, storage)
+    job = worker_db.claim()
+    assert job["id"] == analysis_id
+    assert job["upload_id"] == issued["uploadId"]
+    status, processing = lookup(analysis_id)
+    assert status == 200
+    assert processing["status"] == "PROCESSING"
+    assert processing["result"] is None
+
+    report_fixture = {
+        "summary": "테스트용 하이쿠 요약", "observedFeatures": [],
+        "analysisLimitations": ["테스트용 한계"], "recommendedChecks": [],
+    }
+    monkeypatch.setattr("app.worker.generate_report", lambda *args: (report_fixture, "NXTCLOUD_HAIKU", None))
+    Worker(worker_db, storage, settings).process(job)
+    status, completed = lookup(analysis_id)
+    assert status == 200
+    assert completed == worker_db.analysis(analysis_id)
+    assert completed["status"] == "COMPLETED"
+    assert completed["result"]["reportProvider"] == "NXTCLOUD_HAIKU"
+    assert completed["result"]["report"]["summary"] == report_fixture["summary"]
+    assert completed["result"]["report"]["analysisLimitations"] == report_fixture["analysisLimitations"]
+    assert worker_db.claim() is None
+
+
 def test_cloud_history_to_report_pipeline(cloud):
     settings, db, storage = cloud
     worker = Worker(db, storage, settings)

@@ -10,19 +10,38 @@
 <body>
   <main>
     <div class="intro"><h1>자동차 오디오 분석</h1><p>녹음한 소리의 음향 특징을 확인하세요.</p></div>
-    <section class="card" aria-label="자동차 소리 분석">
+    <section class="card" id="auth-panel" aria-label="시연 접근" hidden>
+      <p id="auth-message" role="status"></p>
+      <form id="auth-form" class="settings" autocomplete="off">
+        <label>시연 코드<input id="demo-code" type="password" autocomplete="off" spellcheck="false" required></label>
+        <button id="sign-in" class="primary" type="submit">시연 시작</button>
+      </form>
+    </section>
+    <section class="card" id="app-card" aria-label="자동차 소리 분석" hidden>
+      <button id="sign-out" class="text-button" type="button" hidden>시연 종료</button>
       <ol class="steps"><li class="active" data-step="0">파일 업로드</li><li data-step="1">분석 중</li><li data-step="2">결과 확인</li></ol>
       <div id="upload-panel">
         <div class="settings">
-          <label>백엔드 API 주소<input id="api-url" type="url" value="http://127.0.0.1:8000" required autocomplete="url"></label>
-          <label>API 키<input id="api-key" type="password" required autocomplete="off" spellcheck="false"></label>
           <label>차량 ID<input id="vehicle-id" type="text" value="demo-car" required maxlength="64" autocomplete="off"></label>
+          <label>차종 (선택)<input id="vehicle-model" type="text" maxlength="100" autocomplete="off"></label>
           <label>녹음 위치<input id="location" type="text" value="엔진룸 주변" maxlength="100" required></label>
+          <div class="settings-row">
+            <label>분석 대상<select id="target-system">
+              <option value="">일반 음향 특징</option>
+              <option value="drive_belt_system">겉벨트·텐셔너</option>
+              <option value="starter_motor">스타터 모터</option>
+              <option value="timing_chain">타이밍 체인·텐셔너</option>
+              <option value="ignition_idle">점화 계통·불규칙 공회전</option>
+              <option value="alternator">발전기 풀리·베어링</option>
+            </select></label>
+            <label>녹음 조건<select id="operating-state"><option value="IDLE">공회전</option><option value="STARTUP">시동</option></select></label>
+          </div>
           <div class="settings-row">
             <label>엔진 예열 상태<select id="engine-warm"><option value="">알 수 없음</option><option value="true">예열됨</option><option value="false">예열 전</option></select></label>
             <label>RPM (선택)<input id="rpm" type="number" min="0" max="20000" step="1" inputmode="numeric"></label>
           </div>
-          <p class="settings-note">현재 백엔드는 공회전(IDLE) 녹음만 받습니다. API 키는 이 화면에만 입력하며 저장하지 않습니다.</p>
+          <div id="electrical-load-field" hidden><label>전기 부하<select id="electrical-load"><option value="">알 수 없음</option><option value="true">켜짐</option><option value="false">꺼짐</option></select></label></div>
+          <p id="recording-note" class="settings-note"></p>
         </div>
         <input type="file" id="file" accept=".wav,.mp3,.m4a,audio/wav,audio/mpeg,audio/mp4,audio/x-m4a" hidden>
         <button id="drop" class="drop" type="button"><strong>오디오 파일을 여기에 놓으세요</strong><span>또는 클릭해서 파일을 선택하세요</span><span class="formats">WAV · MP3 · M4A / 최대 20MiB</span></button>
@@ -37,17 +56,24 @@
         <h2 id="result-title" class="result-title"></h2>
         <p id="result-summary" class="result-desc"></p>
         <p id="result-meta" class="result-meta"></p>
+        <div class="inspection" id="assessment-panel" hidden>
+          <h3>참고음 비교 판정</h3>
+          <p id="assessment-status"></p>
+          <p id="assessment-reason"></p>
+        </div>
         <div class="inspection"><h3>관찰한 특징</h3><ul id="observed"></ul></div>
         <div class="inspection"><h3>해석의 한계</h3><ul id="limitations"></ul></div>
         <div class="inspection"><h3>권장 확인 사항</h3><ul id="checks"></ul></div>
-        <div class="inspection"><h3>이 차량의 최근 분석</h3><ul id="history"></ul><p id="history-note"></p></div>
-        <p class="notice">현재는 검증된 이상 탐지 모델이 연결되지 않아 정상·이상 판정이나 고장 부위 추정을 제공하지 않습니다.</p>
+        <div class="inspection" id="history-panel"><h3>이 차량의 최근 분석</h3><ul id="history"></ul><p id="history-note"></p></div>
+        <p class="notice" id="result-notice">음향 특징만으로 차량 상태나 고장 부품을 확정하기 어렵습니다.</p>
         <button id="reset" class="primary" type="button">다른 파일 분석</button>
       </div>
     </section>
   </main>
   <div id="status" class="sr-only" aria-live="polite"></div>
   <script src="appearance.js"></script>
+  <script src="deployment-config.js"></script>
+  <script src="auth.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

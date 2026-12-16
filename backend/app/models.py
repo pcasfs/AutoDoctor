@@ -1,7 +1,29 @@
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+TargetSystem = Literal["drive_belt_system", "starter_motor", "timing_chain", "ignition_idle", "alternator"]
+TARGET_LABELS = {
+    "drive_belt_system": "겉벨트·텐셔너",
+    "starter_motor": "스타터 모터",
+    "timing_chain": "타이밍 체인·텐셔너",
+    "ignition_idle": "점화 계통·불규칙 공회전",
+    "alternator": "발전기 풀리·베어링",
+}
+TARGET_STATES = {
+    "drive_belt_system": {"IDLE"},
+    "starter_motor": {"STARTUP"},
+    "timing_chain": {"IDLE", "STARTUP"},
+    "ignition_idle": {"IDLE"},
+    "alternator": {"IDLE"},
+}
+ASSESSMENT_LABELS = {
+    "NORMAL_SUSPECTED": "정상 의심",
+    "ABNORMAL_SUSPECTED": "이상 의심",
+    "INSUFFICIENT_DATA": "판단 불가",
+}
 
 
 class StrictModel(BaseModel):
@@ -13,11 +35,25 @@ class UploadRequest(StrictModel):
     contentType: Literal["audio/wav", "audio/x-wav", "audio/mp4", "audio/m4a", "audio/mpeg", "audio/webm", "audio/ogg", "audio/flac"]
 
 
-class RecordingContext(StrictModel):
-    location: str = Field(default="엔진룸 주변", max_length=100)
-    operatingState: Literal["IDLE"] = "IDLE"
+class SampleContext(StrictModel):
+    vehicleModel: str | None = Field(default=None, max_length=100)
+    location: str | None = Field(default=None, max_length=100)
+    operatingState: Literal["IDLE", "STARTUP"] | None = None
     engineWarm: bool | None = None
     rpm: int | None = Field(default=None, ge=0, le=20000)
+    electricalLoad: bool | None = None
+
+
+class RecordingContext(SampleContext):
+    location: str = Field(default="엔진룸 주변", max_length=100)
+    operatingState: Literal["IDLE", "STARTUP"] = "IDLE"
+    targetSystem: TargetSystem | None = None
+
+    @model_validator(mode="after")
+    def validate_target_state(self):
+        if self.targetSystem and self.operatingState not in TARGET_STATES[self.targetSystem]:
+            raise ValueError("Operating state does not match the selected target")
+        return self
 
 
 class AnalysisRequest(StrictModel):

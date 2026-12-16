@@ -1,0 +1,21 @@
+[Unit]
+Description=AutoDoctor backend API and analysis worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# The current EC2 checkout and virtualenv are under /root/AutoDoctor.
+User=root
+Group=root
+WorkingDirectory=/root/AutoDoctor/backend
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/root/AutoDoctor/.venv/bin/python -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

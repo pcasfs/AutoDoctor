@@ -14,15 +14,17 @@
 
 ## 실행
 
-별도 패키지 설치 없이 Python 3로 정적 서버를 실행할 수 있습니다.
+PC의 `backend/.env`에 EC2 백엔드와 같은 `API_KEY`를 설정하고, 백엔드 의존성이 설치된 가상환경에서 데모 서버를 실행합니다. 비밀값을 화면이나 명령줄에 입력하지 않습니다.
 
-```sh
-python -m http.server 3000 --directory dist
+```powershell
+.\.venv\Scripts\python.exe dev_server.py
 ```
 
-브라우저에서 http://localhost:3000 에 접속합니다. 백엔드는 별도 프로세스로 8000번 포트에서 실행합니다. 화면에서 API 주소, 데모용 API 키, 차량 ID와 녹음 조건을 입력한 뒤 파일을 선택합니다. 키는 브라우저에 영구 저장하지 않습니다. 이 키 입력 방식은 로컬 개발과 제한된 데모를 위한 것으로, 공개 서비스의 사용자 인증 수단이 아닙니다.
+브라우저에서 http://127.0.0.1:3000 에 접속합니다. 화면에는 차량 ID와 녹음 조건만 입력합니다. `dev_server.py`는 `dist/`를 제공하면서 `/api/*` 요청을 로컬 8000번 포트로 전달하고, PC의 `.env`에서 읽은 키를 서버 쪽에서만 붙입니다. S3 파일 업로드는 백엔드가 발급한 임시 주소로 브라우저가 직접 보냅니다. 기존 `python -m http.server`는 `/api/*` 프록시가 없으므로 분석 화면 실행에 사용하지 않습니다.
 
-EC2에서 백엔드를 `127.0.0.1:8000`으로 실행 중이라면 로컬 컴퓨터에서 SSH 포트 포워딩 등으로 해당 포트를 연결해야 합니다. 브라우저의 API 주소는 로컬에서 접근 가능한 주소여야 합니다. 정적 화면의 출처와 백엔드 CORS의 `CORS_ORIGINS`, S3 직접 업로드를 쓰는 경우 버킷 CORS의 `AllowedOrigins`도 일치해야 합니다. 기본 출처는 `http://localhost:3000`입니다. EC2에서 실행한 `scripts/demo.py` 성공은 브라우저에서 네트워크·CORS·S3 업로드가 성공함을 의미하지 않습니다.
+EC2 백엔드는 `systemd`로 실행되며 로컬 컴퓨터에서 SSH 포트 포워딩으로 `127.0.0.1:8000`을 연결해야 합니다. 브라우저와 API 프록시는 같은 출처이므로 브라우저의 백엔드 CORS 설정은 필요하지 않지만, S3 직접 업로드를 위해 버킷 CORS의 `AllowedOrigins`에 `http://127.0.0.1:3000`이 있어야 합니다. EC2에서 실행한 `scripts/demo.py` 성공은 브라우저의 S3 업로드 성공을 의미하지 않습니다.
+
+이 방식은 PC에서만 접속하는 팀 데모용입니다. 키를 브라우저에서 숨겨도 사용자 인증이 생기는 것은 아닙니다. 공개 배포 전에는 사용자별 인증·권한 확인과 요청 제한을 설계하고, 서버 쪽 API 경로를 제공해야 합니다. API 키를 반환하는 엔드포인트나 정적 JavaScript에 키를 넣지 마세요.
 
 ## 백엔드 파이프라인
 
@@ -52,9 +54,10 @@ Node.js 18 이상에서 실행합니다.
 ```sh
 node --test tests/upload.test.cjs
 node --check dist/app.js
+./.venv/Scripts/python.exe -m unittest discover -s tests -p test_dev_server.py
 ```
 
-모의 API 응답으로 S3 POST·로컬 PUT 업로드, 분석 결과·이력 표시, 크기 제한과 오류 처리를 검증합니다. 실제 EC2·S3 브라우저 연결, 오디오 디코딩과 모델 진단 정확도는 검증하지 않습니다.
+모의 API 응답으로 S3 POST·로컬 PUT 업로드, 분석 결과·이력 표시, 크기 제한과 오류 처리를 검증합니다. 프록시 테스트는 브라우저 응답에 키가 없는지와 백엔드 요청에만 키가 붙는지 확인합니다. 실제 EC2·S3 브라우저 연결, 오디오 디코딩과 모델 진단 정확도는 별도 검증이 필요합니다.
 
 ## 파일 구성
 
@@ -62,10 +65,12 @@ node --check dist/app.js
 dist/index.html        페이지 구조
 dist/style.css         스타일
 dist/app.js            파일 선택과 API 연결
+dev_server.py          로컬 데모 웹 서버·API 프록시
 tests/upload.test.cjs  업로드 흐름 테스트
+tests/test_dev_server.py  API 키 경계 테스트
 backend/app/          백엔드 API·처리 파이프라인
 backend/tests/        로컬 및 모의 AWS 테스트
 backend/infra/        S3·DynamoDB 배포 템플릿
 ```
 
-정적 호스팅 시 배포 디렉터리를 `dist`로 설정하면 됩니다. 백엔드는 별도 Python 서버가 필요합니다. `.env`, AWS 자격 증명, 녹음 파일, 로컬 DB, 가상환경은 저장소에 포함하지 않습니다.
+`dist`를 정적 호스팅만 하면 `/api/*`를 처리할 서버가 없으므로 분석 기능이 동작하지 않습니다. 공개 배포에는 인증된 서버 API 경로가 필요합니다. `.env`, AWS 자격 증명, 녹음 파일, 로컬 DB, 가상환경은 저장소에 포함하지 않습니다.

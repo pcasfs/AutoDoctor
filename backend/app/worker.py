@@ -4,7 +4,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 
+from .assessment import assessment_reference_sets, comparison_audio, summarize_assessment
 from .audio import extract_features
+from .models import SampleContext, TARGET_STATES
 from .report import generate_report
 from .comparison import compare_history, PREPROCESSING_VERSION
 
@@ -15,6 +17,8 @@ PUBLIC_ERRORS = {"AUDIO_DECODE_FAILED", "AUDIO_TOO_SHORT", "AUDIO_TOO_LONG", "IN
 class Worker:
     def __init__(self, db, storage, settings):
         self.db, self.storage, self.settings = db, storage, settings
+        self.mock = settings.assessment_mode == "mock"
+        self.assessment_references = assessment_reference_sets(settings) if settings.assessment_mode != "off" else {}
         self.stop = Event()
         self.thread = Thread(target=self.run, daemon=True)
 
@@ -42,16 +46,39 @@ class Worker:
         aid = job["id"]
         try:
             upload = self.db.upload(job["upload_id"])
+            context = json.loads(job["context"])
+            target = context.get("targetSystem")
+            if (target is None and self.mock and len(self.assessment_references) == 1
+                    and self.settings.assessment_reference_dir is None):
+                # Preserve the original single-file mock mode for older clients.
+                default = next(iter(self.assessment_references))
+                if context.get("operatingState") in TARGET_STATES[default]:
+                    target = default
             with TemporaryDirectory(prefix="auto-doctor-") as tmp:
                 source, wav = Path(tmp) / "source", Path(tmp) / "normalized.wav"
                 self.storage.download(upload["object_key"], source)
-                features = extract_features(source, wav, self.settings)
+                features = extract_features(source, wav, self.settings, target=target)
                 processed_key = self.storage.save_wav(job["vehicle_id"], aid, wav)
             history = self.db.history(job["vehicle_id"], self.settings.history_candidates, 0, before=job["created_at"])
-            comparison = compare_history(features, json.loads(job["context"]), history, self.settings.history_references)
-            report, provider, warning = generate_report(features, self.settings, comparison)
-            result = {"features": features, "assessment": {"status": "INSUFFICIENT_DATA", "modelVersion": None, "anomalyScore": None},
-                      "report": report, "reportProvider": provider, "warnings": [warning] if warning else [],
+            comparison = compare_history(features, context, history, self.settings.history_references)
+            assessment = {"status": "INSUFFICIENT_DATA", "modelVersion": None, "anomalyScore": None}
+            if target is not None:
+                sample_context = SampleContext.model_validate({key: context[key] for key in SampleContext.model_fields if key in context})
+                sample = comparison_audio(features, sample_context)
+                assessment = summarize_assessment(target, sample, self.assessment_references.get(target), self.settings)
+            report, provider, warning = generate_report(features, self.settings, comparison, assessment)
+            if target is not None:
+                observations = assessment["observedFeatures"]
+                if assessment["provider"] != "NXTCLOUD_GPT":
+                    label = "모의 판정 · 판단 불가" if self.mock else "음향 특징 · 차량 상태 판단 보류"
+                    observations = [label, *observations]
+                report["observedFeatures"] = [*observations, *report["observedFeatures"]][:10]
+                report["analysisLimitations"] = [*assessment["analysisLimitations"], *report["analysisLimitations"]][:10]
+            warnings = [warning] if warning else []
+            if assessment.get("provider") == "LOCAL_FALLBACK":
+                warnings.append("ASSESSMENT_GENERATION_FAILED")
+            result = {"features": features, "assessment": assessment,
+                      "report": report, "reportProvider": provider, "warnings": warnings,
                       "pipelineVersion": "1.1.0", "preprocessingVersion": PREPROCESSING_VERSION,
                       "comparison": comparison, "audioKey": upload["object_key"], "processedKey": processed_key,
                       "reportKey": f"reports/{job['vehicle_id']}/{aid}.json"}

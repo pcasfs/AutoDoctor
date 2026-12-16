@@ -1,6 +1,8 @@
 import io
+import json
 import subprocess
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 import numpy as np
@@ -9,6 +11,8 @@ import pytest
 import soundfile as sf
 from fastapi.testclient import TestClient
 
+from app.assessment import AssessmentReferences, FEATURE_VERSIONS, SampleContext, comparison_audio
+from app.audio import extract_features
 from app.config import Settings
 from app.main import create_app
 
@@ -69,6 +73,133 @@ def test_real_audio_pipeline_and_idempotency(client):
     history = client.get("/vehicles/car-001/analyses").json()["items"]
     assert len(history) == 1
     assert history[0]["analysisId"] == aid
+
+
+def test_mock_assessment_measures_high_frequency_and_reaches_report(tmp_path):
+    rate = 16000
+    t = np.arange(2 * rate) / rate
+    samples = 0.1 * np.sin(2 * np.pi * 220 * t)
+    for start in (0.4, 1.1):
+        mask = (t >= start) & (t < start + 0.15)
+        samples[mask] += 0.25 * np.sin(2 * np.pi * 2500 * t[mask])
+    normal_path, abnormal_path = tmp_path / "normal.wav", tmp_path / "abnormal.wav"
+    normal_path.write_bytes(wav_bytes(frequency=220))
+    sf.write(abnormal_path, samples, rate)
+    options = SimpleNamespace(sample_rate=rate, max_duration_seconds=3)
+    context = SampleContext()
+    normal = comparison_audio(extract_features(normal_path, tmp_path / "normalized.wav", options,
+                                               include_high_frequency=True), context)
+    abnormal = comparison_audio(extract_features(abnormal_path, tmp_path / "normalized.wav", options,
+                                                 include_high_frequency=True), context)
+    assert normal.features.highFrequency.eventCount == 0
+    events = abnormal.features.highFrequency.events
+    assert [event.startSeconds for event in events] == pytest.approx([0.4, 1.1], abs=0.04)
+    assert [event.peakFrequencyHz for event in events] == pytest.approx([2500, 2500], abs=32)
+
+    references = tmp_path / "references.json"
+    references.write_text(AssessmentReferences(normalReference=normal, abnormalReference=abnormal)
+                          .model_dump_json(), encoding="utf-8")
+    settings = Settings(_env_file=None, data_dir=tmp_path / "data", assessment_mode="mock",
+                        assessment_reference_file=references, sample_rate=rate, report_mode="local",
+                        storage_mode="local", database_mode="sqlite", api_key="")
+    with TestClient(create_app(settings)) as client:
+        uid = upload(client, abnormal_path.read_bytes())
+        aid = client.post("/analyses", json={"vehicleId": "car-001", "uploadId": uid}).json()["analysisId"]
+        response = wait_result(client, aid)
+        assert response["status"] == "COMPLETED", response
+        result = response["result"]
+        assert result["assessment"]["status"] == "INSUFFICIENT_DATA"
+        assert result["assessment"]["provider"] == "MOCK"
+        assert any("검사음 2개, 정상 참고음 0개, 이상 참고음 2개" in line
+                   for line in result["report"]["observedFeatures"])
+
+
+@pytest.mark.parametrize("target,state,feature_key", [
+    ("drive_belt_system", "IDLE", "highFrequency"),
+    ("starter_motor", "STARTUP", "starter"),
+    ("timing_chain", "STARTUP", "impacts"),
+    ("ignition_idle", "IDLE", "idlePulses"),
+    ("alternator", "IDLE", "spectrum"),
+])
+def test_selected_target_reaches_result_without_model(client, target, state, feature_key):
+    uid = upload(client, wav_bytes())
+    context = {"targetSystem": target, "operatingState": state}
+    response = client.post("/analyses", json={"vehicleId": "car-001", "uploadId": uid, "recordingContext": context})
+    assert response.status_code == 202, response.text
+    response = wait_result(client, response.json()["analysisId"])
+    assert response["status"] == "COMPLETED", response
+    result = response["result"]
+    assert feature_key in result["features"]
+    assert result["assessment"]["targetSystem"] == target
+    assert result["assessment"]["provider"] == "FEATURES_ONLY"
+    assert result["assessment"]["referenceComparisonPrepared"] is False
+
+
+def test_starter_requires_startup_recording(client):
+    uid = upload(client, wav_bytes())
+    response = client.post("/analyses", json={"vehicleId": "car-001", "uploadId": uid,
+                                            "recordingContext": {"targetSystem": "starter_motor", "operatingState": "IDLE"}})
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("target,state,gpt_reply", [
+    ("drive_belt_system", "IDLE", "NORMAL_SUSPECTED"),
+    ("starter_motor", "STARTUP", "ABNORMAL_SUSPECTED"),
+    ("timing_chain", "STARTUP", "INSUFFICIENT_DATA"),
+    ("ignition_idle", "IDLE", "ABNORMAL_SUSPECTED"),
+    ("alternator", "IDLE", "NORMAL_SUSPECTED"),
+    ("alternator", "IDLE", None),
+])
+def test_model_assessment_and_haiku_handoff(tmp_path, monkeypatch, target, state, gpt_reply):
+    calls = []
+
+    def chat(settings, payload, *, model, **kwargs):
+        calls.append(model)
+        body = json.loads(payload)
+        if model == "bedrock-gpt-6.1-sol":
+            assert body["targetSystem"] == target
+            assert set(body) == {"targetSystem", "featureVersion", "preprocessingVersion",
+                                 "normalReference", "abnormalReference", "test"}
+            if gpt_reply is None:
+                return '{"status": "invalid"}'
+            return json.dumps({"status": gpt_reply, "reason": "비교 근거", "limitation": "녹음 조건 한계"})
+        assert model == "bedrock-haiku"
+        if gpt_reply is None:
+            assert "referenceAssessment" not in body
+        else:
+            assert body["referenceAssessment"]["reason"] == "비교 근거"
+        return json.dumps({"summary": "하이쿠 보고서", "observedFeatures": [],
+                           "analysisLimitations": ["보고서 한계"], "recommendedChecks": []})
+
+    monkeypatch.setattr("app.assessment.nxtcloud_chat_text", chat)
+    monkeypatch.setattr("app.report.nxtcloud_chat_text", chat)
+    reference_dir = tmp_path / "refs"
+    reference_dir.mkdir()
+    source = tmp_path / "tone.wav"
+    audio = wav_bytes()
+    source.write_bytes(audio)
+    settings = Settings(_env_file=None, data_dir=tmp_path / "data", assessment_mode="nxtcloud",
+                        assessment_reference_dir=reference_dir, report_mode="nxtcloud",
+                        llm_api_key="model-key", api_key="backend-key")
+    features = extract_features(source, tmp_path / "normalized.wav", settings, target=target)
+    sample = comparison_audio(features, SampleContext(operatingState=state))
+    refs = AssessmentReferences(targetSystem=target, featureVersion=FEATURE_VERSIONS[target],
+                                normalReference=sample, abnormalReference=sample)
+    (reference_dir / f"{target}.json").write_text(refs.model_dump_json(), encoding="utf-8")
+
+    with TestClient(create_app(settings), headers={"X-API-Key": "backend-key"}) as client:
+        uid = upload(client, audio)
+        context = {"targetSystem": target, "operatingState": state}
+        response = client.post("/analyses", json={"vehicleId": "car-001", "uploadId": uid, "recordingContext": context})
+        assert response.status_code == 202, response.text
+        completed = wait_result(client, response.json()["analysisId"])
+        assert completed["status"] == "COMPLETED", completed
+    result = completed["result"]
+    assert calls == ["bedrock-gpt-6.1-sol", "bedrock-haiku"]
+    assert result["reportProvider"] == "NXTCLOUD_HAIKU"
+    assert result["assessment"]["status"] == (gpt_reply or "INSUFFICIENT_DATA")
+    assert result["assessment"]["provider"] == ("NXTCLOUD_GPT" if gpt_reply else "LOCAL_FALLBACK")
+    assert result["warnings"] == ([] if gpt_reply else ["ASSESSMENT_GENERATION_FAILED"])
 
 
 @pytest.mark.parametrize("data,error", [

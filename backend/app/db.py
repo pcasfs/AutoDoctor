@@ -4,6 +4,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from .models import RecordingContext
+
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -63,7 +65,8 @@ class Database:
             c.execute("BEGIN IMMEDIATE")
             row = c.execute("SELECT * FROM analyses WHERE upload_id=?", (uid,)).fetchone()
             if row:
-                if row["vehicle_id"] != request.vehicleId or row["context"] != context:
+                if (row["vehicle_id"] != request.vehicleId
+                        or RecordingContext.model_validate_json(row["context"]) != request.recordingContext):
                     raise ValueError("UPLOAD_ALREADY_USED")
                 return row["id"]
             aid = str(uuid4())
