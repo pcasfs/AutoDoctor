@@ -486,6 +486,7 @@ function result(analysis) {
     LOCAL_TEMPLATE: '기본 보고서 형식',
     LOCAL_FALLBACK: '기본 보고서 형식',
     NXTCLOUD_HAIKU: 'Claude Haiku 5.5 보고서',
+    NXTCLOUD_GPT: 'GPT 맞춤 보고서',
     CLAUDE: 'Claude 맞춤 보고서',
   };
   const light = $('traffic-light');
@@ -532,7 +533,8 @@ async function runTriage() {
   $('triage-run').textContent = 'AI가 증상을 살펴보는 중...';
   try {
     const data = await send(endpoint(baseUrl(), 'triage'), apiOptions(undefined, 'POST', body));
-    $('triage-provider').textContent = data.provider === 'CLAUDE' ? 'Claude 문진 결과' : '키워드 규칙 기반 결과 (AI 미연결)';
+    $('triage-provider').textContent = { NXTCLOUD_GPT: 'GPT 문진 결과', CLAUDE: 'Claude 문진 결과' }[data.provider]
+      || '키워드 규칙 기반 결과 (AI 미연결)';
     const suspects = $('triage-suspects');
     suspects.replaceChildren();
     for (const item of data.suspects || []) {

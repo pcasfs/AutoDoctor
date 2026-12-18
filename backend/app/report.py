@@ -1,19 +1,16 @@
 import json
 import logging
-import re
 
 import boto3
 import httpx
 from botocore.config import Config
 from pydantic import ValidationError
 
-from .claude_ai import claude_report
+from .claude_ai import claude_report, gateway_report, unwrap_json
 from .models import ASSESSMENT_LABELS, TARGET_LABELS, Report
 
 logger = logging.getLogger(__name__)
 NXTCLOUD_CHAT_URL = "https://bedrock.nxtcloud.kr/v1/chat/completions"
-HAIKU_MODEL_ID = "bedrock-haiku"
-HAIKU_REPORT_MAX_TOKENS = 2400
 REPORT_PROMPT = (
     "자동차 음향 특징과 제공된 과거 비교 결과를 한국어로 설명하세요. "
     "음향 특징과 과거 비교만으로 정상/고장/안전 여부와 부품 고장을 추정하지 마세요. "
@@ -135,11 +132,6 @@ def nxtcloud_chat_text(settings, payload, *, model, prompt, max_tokens, temperat
     return response.json()["choices"][0]["message"]["content"]
 
 
-def unwrap_json(raw):
-    wrapped = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", (raw or "").strip(), flags=re.IGNORECASE | re.DOTALL)
-    return wrapped.group(1) if wrapped else raw
-
-
 def generate_report(features, settings, comparison=None, assessment=None, context=None, *, operating_state=None):
     """`operating_state` is what the driver entered; `context` may carry a state inferred from the sound instead."""
     context = context or {}
@@ -183,8 +175,8 @@ def generate_report(features, settings, comparison=None, assessment=None, contex
     llm_features = {key: value for key, value in features.items() if key not in LLM_HIDDEN_FEATURES}
     if settings.report_mode == "local":
         return fallback.model_dump(), "LOCAL_TEMPLATE", None
-    provider = {"nxtcloud": "NXTCLOUD_HAIKU", "claude": "CLAUDE"}.get(settings.report_mode, "BEDROCK")
-    if settings.report_mode == "claude":
+    provider = {"nxtcloud": "NXTCLOUD_GPT", "claude": "CLAUDE"}.get(settings.report_mode, "BEDROCK")
+    if settings.report_mode in ("nxtcloud", "claude"):  # the personalized report; only the route differs
         try:
             target = context.get("targetSystem")
             report_input = {
@@ -200,8 +192,12 @@ def generate_report(features, settings, comparison=None, assessment=None, contex
             }
             if reference_assessment:
                 report_input["referenceAssessment"] = reference_assessment
-            out = claude_report(settings.anthropic_api_key.get_secret_value().strip(), settings.claude_model,
-                                report_input, context.get("driverLevel", "beginner"))
+            level = context.get("driverLevel", "beginner")
+            if settings.report_mode == "nxtcloud":
+                out = gateway_report(settings.llm_api_key.get_secret_value().strip(), report_input, level)
+            else:
+                out = claude_report(settings.anthropic_api_key.get_secret_value().strip(), settings.claude_model,
+                                    report_input, level)
             report = Report(
                 summary=out.summary[:1000], observedFeatures=out.observedFeatures[:3],
                 analysisLimitations=list(dict.fromkeys(fallback.analysisLimitations + out.analysisLimitations))[:10],
@@ -210,7 +206,7 @@ def generate_report(features, settings, comparison=None, assessment=None, contex
                 nextActions=merge_actions(actions, out.nextActions))
             return report.model_dump(), provider, None
         except Exception as exc:
-            logger.warning("Claude report failed (%s); using factual template", type(exc).__name__)
+            logger.warning("%s report failed (%s); using factual template", provider, type(exc).__name__)
             return fallback.model_dump(), "LOCAL_FALLBACK", "REPORT_GENERATION_FAILED"
     try:
         report_input = {"currentFeatures": llm_features, "historicalComparison": comparison}
@@ -221,18 +217,14 @@ def generate_report(features, settings, comparison=None, assessment=None, contex
         if reference_assessment:
             report_input["referenceAssessment"] = reference_assessment
         payload = json.dumps(report_input, ensure_ascii=False, allow_nan=False)
-        if settings.report_mode == "nxtcloud":
-            raw = nxtcloud_chat_text(settings, payload, model=HAIKU_MODEL_ID, prompt=REPORT_PROMPT,
-                                     max_tokens=HAIKU_REPORT_MAX_TOKENS, temperature=0.1)
-        else:
-            client = boto3.client("bedrock-runtime", region_name=settings.aws_region,
-                                  config=Config(connect_timeout=5, read_timeout=45, retries={"max_attempts": 1}))
-            response = client.converse(
-                modelId=settings.bedrock_model_id,
-                system=[{"text": REPORT_PROMPT}],
-                messages=[{"role": "user", "content": [{"text": payload}]}],
-                inferenceConfig={"maxTokens": 1200, "temperature": 0.1})
-            raw = "".join(block.get("text", "") for block in response["output"]["message"]["content"])
+        client = boto3.client("bedrock-runtime", region_name=settings.aws_region,
+                              config=Config(connect_timeout=5, read_timeout=45, retries={"max_attempts": 1}))
+        response = client.converse(
+            modelId=settings.bedrock_model_id,
+            system=[{"text": REPORT_PROMPT}],
+            messages=[{"role": "user", "content": [{"text": payload}]}],
+            inferenceConfig={"maxTokens": 1200, "temperature": 0.1})
+        raw = "".join(block.get("text", "") for block in response["output"]["message"]["content"])
         report = Report.model_validate_json(unwrap_json(raw))
         report.trafficLight, report.nextActions = light, merge_actions(actions, report.nextActions)
         # Preserve the backend's limitations even when the model omits them.

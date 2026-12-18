@@ -195,7 +195,7 @@ def test_starter_requires_startup_recording(client):
     ("alternator", "IDLE", "NORMAL_SUSPECTED", True),
     ("alternator", "IDLE", None, False),
 ])
-def test_model_assessment_and_haiku_handoff(tmp_path, monkeypatch, target, state, gpt_reply, use_pool):
+def test_model_assessment_and_report_handoff(tmp_path, monkeypatch, target, state, gpt_reply, use_pool):
     calls = []
 
     def chat(settings, payload, *, model, **kwargs):
@@ -212,16 +212,22 @@ def test_model_assessment_and_haiku_handoff(tmp_path, monkeypatch, target, state
             if gpt_reply is None:
                 return '{"status": "invalid"}'
             return json.dumps({"status": gpt_reply, "reason": "비교 근거", "limitation": "녹음 조건 한계"})
-        assert model == "bedrock-haiku"
+        raise AssertionError(model)
+
+    def report_post(key, body, timeout):
+        calls.append(body["model"])
+        assert key == "model-key"
+        report_input = json.loads(body["messages"][1]["content"])
         if gpt_reply is None:
-            assert "referenceAssessment" not in body
+            assert "referenceAssessment" not in report_input
         else:
-            assert body["referenceAssessment"]["reason"] == "비교 근거"
-        return json.dumps({"summary": "하이쿠 보고서", "observedFeatures": [],
-                           "analysisLimitations": ["보고서 한계"], "recommendedChecks": []})
+            assert report_input["referenceAssessment"]["reason"] == "비교 근거"
+        return json.dumps({"summary": "맞춤 보고서", "observedFeatures": [], "analysisLimitations": ["보고서 한계"],
+                           "recommendedChecks": [], "driverExplanation": "설명", "mechanicNote": "메모",
+                           "nextActions": []})
 
     monkeypatch.setattr("app.assessment.nxtcloud_chat_text", chat)
-    monkeypatch.setattr("app.report.nxtcloud_chat_text", chat)
+    monkeypatch.setattr("app.claude_ai._gateway_post", report_post)
     reference_dir = tmp_path / "refs"
     reference_dir.mkdir()
     source = tmp_path / "tone.wav"
@@ -266,11 +272,11 @@ def test_model_assessment_and_haiku_handoff(tmp_path, monkeypatch, target, state
         completed = wait_result(client, response.json()["analysisId"])
         assert completed["status"] == "COMPLETED", completed
     result = completed["result"]
-    assert calls == ["bedrock-gpt-6.1-sol", "bedrock-haiku"]
+    assert calls == ["bedrock-gpt-6.1-sol", "bedrock-gpt-6.1-sol"]
     assert result["features"]["durationSeconds"] == 2.0
     if state == "IDLE":
         assert result["comparison"]["baseline"]["status"] == "RECORDING_TOO_SHORT"
-    assert result["reportProvider"] == "NXTCLOUD_HAIKU"
+    assert result["reportProvider"] == "NXTCLOUD_GPT" and result["report"]["mechanicNote"] == "메모"
     assert result["assessment"]["status"] == (gpt_reply or "INSUFFICIENT_DATA")
     assert result["assessment"]["provider"] == ("NXTCLOUD_GPT" if gpt_reply else "LOCAL_FALLBACK")
     selection = result["assessment"]["referenceSelection"]

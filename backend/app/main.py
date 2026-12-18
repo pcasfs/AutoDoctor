@@ -97,7 +97,8 @@ def create_app(settings=None):
     def ai_triage(body: TriageRequest):
         result, provider = triage(body.symptom, body.vehicleModel, body.mileageKm,
                                   api_key=settings.anthropic_api_key.get_secret_value().strip(),
-                                  model=settings.claude_model)
+                                  model=settings.claude_model,
+                                  gateway_key=settings.llm_api_key.get_secret_value().strip())
         return {**result, "provider": provider}
 
     @app.post("/analyses", status_code=202, dependencies=secured)

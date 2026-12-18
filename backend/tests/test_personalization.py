@@ -61,6 +61,28 @@ def test_claude_triage_answers_are_made_consistent(monkeypatch):
     assert outside["scopeNote"] and outside["followUpQuestion"]
 
 
+def test_gateway_triage_comes_before_the_claude_key(monkeypatch):
+    reply = {"suspects": [{"targetSystem": "starter_motor", "reason": "r"}], "recommendedTarget": "starter_motor",
+             "operatingState": "IDLE", "followUpQuestion": "q", "recordingGuide": ["a"], "scopeNote": None}
+    seen = {}
+
+    def post(key, body, timeout):
+        seen.update(key=key, model=body["model"], system=body["messages"][0]["content"])
+        return json.dumps(reply)
+
+    monkeypatch.setattr(claude_ai, "_gateway_post", post)
+    monkeypatch.setattr(claude_ai, "_parse", lambda *a, **k: pytest.fail("the gateway route comes first"))
+    result, provider = triage("시동 때 딸깍", api_key="claude", gateway_key="gateway")
+    assert provider == "NXTCLOUD_GPT" and result["operatingState"] == "STARTUP"
+    assert seen["key"] == "gateway" and seen["model"] == claude_ai.GATEWAY_MODEL and "recordingGuide" in seen["system"]
+
+
+def test_gateway_triage_failure_uses_rules(monkeypatch):
+    monkeypatch.setattr(claude_ai, "_gateway_post", lambda *a: "not json")
+    result, provider = triage("시동 걸 때 딸깍 소리만 나요", gateway_key="gateway")
+    assert provider == "RULES" and result["recommendedTarget"] == "starter_motor"
+
+
 def test_triage_without_key_uses_rules():
     result, provider = triage("끼익 소리가 나요")
     assert provider == "RULES" and result["recommendedTarget"] == "drive_belt_system"
@@ -117,7 +139,15 @@ def test_claude_mode_requires_key():
 def test_lambda_triage_route(monkeypatch):
     import lambda_handler
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
     event = {"version": "2.0", "routeKey": "POST /triage", "body": json.dumps({"symptom": "시동 때 딸깍"})}
     res = lambda_handler.handler(event, SimpleNamespace())
     body = json.loads(res["body"])
     assert res["statusCode"] == 200 and body["provider"] == "RULES" and body["recommendedTarget"] == "starter_motor"
+
+    monkeypatch.setenv("LLM_API_KEY", "gateway")
+    monkeypatch.setattr(claude_ai, "_gateway_post", lambda key, body, timeout: json.dumps({
+        "suspects": [{"targetSystem": "alternator", "reason": "r"}], "recommendedTarget": "alternator",
+        "operatingState": "IDLE", "followUpQuestion": "q", "recordingGuide": ["a"], "scopeNote": None}))
+    body = json.loads(lambda_handler.handler(event, SimpleNamespace())["body"])
+    assert body["provider"] == "NXTCLOUD_GPT" and body["recommendedTarget"] == "alternator"

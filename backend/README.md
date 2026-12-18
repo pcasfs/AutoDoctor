@@ -95,7 +95,7 @@ $env:API_KEY = "local-assessment-demo"
 
 브라우저에서 http://127.0.0.1:3001 을 열고 분석 대상과 녹음 조건을 고른 뒤 검사음을 올립니다. 기본 보고서에 `모의 판정 · 판단 불가`와 대상별 비교 특징이 표시됩니다. 기본 `ASSESSMENT_MODE=off`에서도 분석 대상을 선택하면 검사음의 특징을 볼 수 있습니다.
 
-실제 GPT 판정과 하이쿠 보고서를 쓰려면 백엔드 시작 전에 `ASSESSMENT_MODE=nxtcloud`, `REPORT_MODE=nxtcloud`를 설정합니다. 백엔드의 `.env`에 넥스트클라우드 `LLM_API_KEY`를 저장하고, 데모 프록시와 백엔드에는 동일한 `API_KEY`를 설정합니다. GPT-6.1 Sol은 선택한 대상의 두 참고음과 검사음의 측정값 JSON으로 판정합니다. 하이쿠에는 그 결과와 보고서에 필요한 측정값을 전달합니다. 두 모델 호출에 원본 WAV 및 검사 파일명은 포함하지 않습니다.
+실제 GPT 판정과 GPT 맞춤 보고서를 쓰려면 백엔드 시작 전에 `ASSESSMENT_MODE=nxtcloud`, `REPORT_MODE=nxtcloud`를 설정합니다. 백엔드의 `.env`에 넥스트클라우드 `LLM_API_KEY`를 저장하고, 데모 프록시와 백엔드에는 동일한 `API_KEY`를 설정합니다. GPT-6.1 Sol은 선택한 대상의 두 참고음과 검사음의 측정값 JSON으로 판정합니다. 맞춤 보고서 호출에는 그 결과와 보고서에 필요한 측정값, 내 차 기준음 비교 결과, 신호등, 운전자 수준을 전달합니다. 두 호출에 원본 WAV 및 검사 파일명은 포함하지 않습니다. AI 문진(`POST /triage`)도 같은 `LLM_API_KEY`로 GPT-6.1 Sol을 호출하며, 키가 없으면 키워드 규칙으로 답합니다.
 
 결과의 `assessment.status`는 `NORMAL_SUSPECTED`, `ABNORMAL_SUSPECTED`, `INSUFFICIENT_DATA` 중 하나입니다. 해당 대상의 참고음이 없거나 시동·공회전 조건이 맞지 않으면 특징을 표시하고 판단을 보류합니다. GPT 호출에 실패해도 분석은 완료되며 `ASSESSMENT_GENERATION_FAILED` 경고를 남깁니다.
 
@@ -145,15 +145,15 @@ New-Item -ItemType Directory -Force data/assessment/ignition_idle
 ]
 ```
 
-`backend` 폴더에서 아래 명령을 실행합니다. `--live`는 로컬 `.env`로 실제 GPT와 하이쿠를 호출합니다. 빼면 모델 호출 없이 전처리와 비교 입력을 점검합니다. 실제 배포와 같은 참고음 세트를 쓰려면 `--references`에 그 세트의 디렉터리를 지정합니다. 기본 경로는 `data/assessment`입니다.
+`backend` 폴더에서 아래 명령을 실행합니다. `--live`는 로컬 `.env`로 실제 GPT를 판정과 보고서에 호출합니다. 빼면 모델 호출 없이 전처리와 비교 입력을 점검합니다. 실제 배포와 같은 참고음 세트를 쓰려면 `--references`에 그 세트의 디렉터리를 지정합니다. 기본 경로는 `data/assessment`입니다.
 
 ```powershell
 ..\.venv\Scripts\python.exe -X utf8 -m scripts.evaluate_audio data/evaluation/belt-cases.json --live
 ```
 
-실행마다 새 결과 폴더에 `summary.md`와 `results.json`을 씁니다. 요약에서 후보 라벨 일치·불일치, 모델 판단 불가, GPT 오류, 하이쿠 보고서 여부를 봅니다. 상세 JSON에는 측정값과 판정·보고서 데이터가 들어갑니다. 후보 라벨과 검사 파일 경로는 모델 요청에 포함되지 않습니다. 이 평가는 과거 차량 이력 없이 실행합니다.
+실행마다 새 결과 폴더에 `summary.md`와 `results.json`을 씁니다. 요약에서 후보 라벨 일치·불일치, 모델 판단 불가, GPT 오류, 맞춤 보고서 여부를 봅니다. 상세 JSON에는 측정값과 판정·보고서 데이터가 들어갑니다. 후보 라벨과 검사 파일 경로는 모델 요청에 포함되지 않습니다. 이 평가는 과거 차량 이력 없이 실행합니다.
 
-판정 프롬프트는 `app/assessment.py`, 하이쿠 보고서 프롬프트는 `app/report.py`에서 바꿉니다. 한 번에 하나를 수정하고 같은 파일로 다시 실행해 이전 결과와 비교합니다. 수정에 사용한 음원의 결과를 개선 기록으로 남기고, 성능 평가는 별도 검사 음원에서 확인합니다.
+판정 프롬프트는 `app/assessment.py`, 맞춤 보고서와 문진 프롬프트는 `app/claude_ai.py`에서 바꿉니다. 한 번에 하나를 수정하고 같은 파일로 다시 실행해 이전 결과와 비교합니다. 수정에 사용한 음원의 결과를 개선 기록으로 남기고, 성능 평가는 별도 검사 음원에서 확인합니다.
 
 ## 구현한 처리 흐름
 
@@ -208,11 +208,11 @@ New-Item -ItemType Directory -Force data/assessment/ignition_idle
 
 1~2초 간격으로 `statusUrl`을 조회합니다. `QUEUED → PROCESSING → COMPLETED / FAILED`로 진행됩니다. 동일 업로드·동일 조건을 재요청하면 기존 분석 ID를 반환합니다. 같은 업로드를 다른 차량·조건으로 재사용하면 409입니다. 실패한 작업을 다시 실행하려면 새 업로드를 만드세요.
 
-`COMPLETED`는 오디오 처리 완료를 뜻합니다. 화면에는 `result.assessment.status`와 `result.report.analysisLimitations`를 함께 표시하세요. `NXTCLOUD_HAIKU`는 하이쿠 보고서, `LOCAL_TEMPLATE`는 기본 설명, `LOCAL_FALLBACK`은 AI 호출 실패 또는 잘못된 응답으로 기본 설명을 사용한 상태입니다.
+`COMPLETED`는 오디오 처리 완료를 뜻합니다. 화면에는 `result.assessment.status`와 `result.report.analysisLimitations`를 함께 표시하세요. `NXTCLOUD_GPT`는 게이트웨이 GPT 맞춤 보고서, `CLAUDE`는 Claude API 맞춤 보고서, `LOCAL_TEMPLATE`는 기본 설명, `LOCAL_FALLBACK`은 AI 호출 실패 또는 잘못된 응답으로 기본 설명을 사용한 상태입니다.
 
 주요 실패 코드: `AUDIO_DECODE_FAILED`, `AUDIO_TOO_SHORT`, `AUDIO_TOO_LONG`, `AUDIO_SILENT`, `ANALYSIS_FAILED`, `WORKER_INTERRUPTED`. 서버 내부 오류와 AWS 자격 증명은 API 응답에 노출하지 않습니다.
 
-## 넥스트클라우드 하이쿠 보고서
+## 넥스트클라우드 GPT 맞춤 보고서와 AI 문진
 
 운영진이 발급한 모델 키는 서버의 `backend/.env`에 `LLM_API_KEY`로 저장합니다. 카닥터의 업로드 API를 인증하는 `API_KEY`는 기존 값을 사용합니다.
 
@@ -221,7 +221,9 @@ REPORT_MODE=nxtcloud
 LLM_API_KEY=발급받은-모델-키
 ```
 
-백엔드는 `https://bedrock.nxtcloud.kr/v1/chat/completions`의 `bedrock-haiku`로 Python 음향 특징과 과거 비교 결과를 보내고, 보고서 JSON을 검증합니다. 저장소와 DB는 로컬 모드로 시험할 수 있습니다. 백엔드를 재시작한 뒤 새 음원을 분석해 `result.reportProvider`가 `NXTCLOUD_HAIKU`이고 화면에 **Claude Haiku 5.5 보고서**가 표시되는지 확인합니다.
+백엔드는 `https://bedrock.nxtcloud.kr/v1/chat/completions`의 `bedrock-gpt-6.1-sol`로 Python 음향 특징, 내 차 기준음 비교 결과, 신호등, 운전자 수준을 보내고, 보고서 JSON을 검증합니다. 게이트웨이는 출력 형식을 강제하지 못하므로 지시문에 JSON 스키마를 붙이고 응답을 검증하며, 실패하면 기본 설명으로 대체합니다. 저장소와 DB는 로컬 모드로 시험할 수 있습니다. 백엔드를 재시작한 뒤 새 음원을 분석해 `result.reportProvider`가 `NXTCLOUD_GPT`이고 화면에 **GPT 맞춤 보고서**가 표시되는지 확인합니다.
+
+AI 문진은 FastAPI에서는 `.env`의 `LLM_API_KEY`를, Lambda에서는 환경 변수 `LLM_API_KEY`를 읽습니다. 이 호출은 표준 라이브러리만 쓰므로 Lambda ZIP에 패키지를 더 넣지 않아도 됩니다. 응답에 3~6초가 걸리므로 Lambda 제한 시간은 20초 이상으로 설정합니다. `ANTHROPIC_API_KEY`와 `REPORT_MODE=claude`는 Claude API를 직접 부르는 선택 경로이며, 문진은 `LLM_API_KEY`가 있으면 게이트웨이를 먼저 씁니다.
 
 ## AWS 연결
 

@@ -95,7 +95,8 @@ def handler(event, _context):
     if route == "POST /triage":
         result, provider = triage(request.symptom, request.vehicleModel, request.mileageKm,
                                   api_key=os.environ.get("ANTHROPIC_API_KEY", "").strip(),
-                                  model=os.environ.get("CLAUDE_MODEL"))
+                                  model=os.environ.get("CLAUDE_MODEL"),
+                                  gateway_key=os.environ.get("LLM_API_KEY", "").strip())
         return response(200, {**result, "provider": provider})
 
     try:
