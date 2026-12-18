@@ -8,8 +8,10 @@ import time
 PROTECTED_ROUTES = {
     "GET /auth-check",
     "POST /uploads",
+    "POST /triage",
     "POST /analyses",
     "GET /analyses/{analysisId}",
+    "POST /analyses/{analysisId}/baseline",
 }
 CODE_PATTERN = re.compile(r"[a-f0-9]{64}")
 

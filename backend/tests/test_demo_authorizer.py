@@ -17,8 +17,11 @@ class DemoAuthorizerTest(TestCase):
         with patch.dict(os.environ, config, clear=True), patch("demo_authorizer.time.time", return_value=now):
             return lambda_handler(event, None)["isAuthorized"]
 
-    def test_valid_code_authorizes_the_four_demo_routes(self):
-        self.assertEqual(len(PROTECTED_ROUTES), 4)
+    def test_valid_code_authorizes_the_demo_routes(self):
+        self.assertEqual(PROTECTED_ROUTES, {
+            "GET /auth-check", "POST /uploads", "POST /triage", "POST /analyses",
+            "GET /analyses/{analysisId}", "POST /analyses/{analysisId}/baseline",
+        })
         for route in PROTECTED_ROUTES:
             with self.subTest(route=route):
                 self.assertTrue(self.check(route=route))
