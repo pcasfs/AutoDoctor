@@ -2,6 +2,7 @@ import base64
 import json
 from types import SimpleNamespace
 
+import pytest
 from botocore.exceptions import ClientError
 
 import lambda_handler
@@ -11,16 +12,18 @@ def upload_event(body):
     return {"version": "2.0", "routeKey": "POST /uploads", "body": body, "isBase64Encoded": False}
 
 
-def test_valid_upload_keeps_the_existing_response_shape(monkeypatch):
+@pytest.mark.parametrize(("filename", "media_type"), [("belt.wav", "audio/wav"), ("video.mp4", "video/mp4")])
+def test_valid_upload_keeps_the_existing_response_shape(monkeypatch, filename, media_type):
     post = {"method": "POST", "url": "https://example.test", "fields": {"key": "raw/test/source"},
             "expiresIn": 900}
     upload = {"id": "test", "object_key": "raw/test/source"}
-    db = SimpleNamespace(create_upload=lambda content_type: upload if content_type == "audio/wav" else None)
+    db = SimpleNamespace(create_upload=lambda content_type: upload if content_type == media_type else None)
     storage = SimpleNamespace(upload_target=lambda item: post if item == upload else None)
     monkeypatch.setattr(lambda_handler, "cloud_services",
                         lambda: (db, storage, SimpleNamespace(max_upload_bytes=20 * 1024 * 1024)))
 
-    encoded = base64.b64encode(b'{"filename":"belt.wav","contentType":"audio/wav"}').decode()
+    body = json.dumps({"filename": filename, "contentType": media_type}).encode()
+    encoded = base64.b64encode(body).decode()
     result = lambda_handler.handler({**upload_event(encoded), "isBase64Encoded": True}, None)
 
     assert result["statusCode"] == 201

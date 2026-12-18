@@ -4,10 +4,15 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
-function setup(replies = [], auth) {
+const html = fs.readFileSync(path.join(__dirname, '../dist/index.html'), 'utf8');
+const reportIds = new Set(Array.from(html.matchAll(/\bid="([^"]+)"/g), (match) => match[1]));
+
+function setup(replies = [], auth, ids = reportIds) {
   const elements = new Map();
   const calls = [];
+  const copied = [];
   const get = (id) => {
+    if (!ids.has(id)) return null;
     if (!elements.has(id)) {
       const element = {
         value: '', hidden: false, disabled: true, events: {}, children: [], textContent: '',
@@ -24,6 +29,7 @@ function setup(replies = [], auth) {
   };
   get('vehicle-id').value = 'demo-car';
   get('location').value = '엔진룸 주변';
+  if (get('recording-situation')) get('recording-situation').value = 'UNKNOWN';
   let forms = [];
   class FakeFormData {
     constructor() { this.fields = []; forms.push(this); }
@@ -33,6 +39,7 @@ function setup(replies = [], auth) {
     document: { getElementById: get, querySelectorAll: () => [], createElement: () => ({ textContent: '' }) },
     window: { addEventListener() {}, location: { origin: 'http://127.0.0.1:3000' }, carDoctorAuth: auth }, URL: Object.assign(URL, { createObjectURL: () => 'blob:test', revokeObjectURL() {} }),
     FormData: FakeFormData, AbortController, DOMException, setTimeout, clearTimeout,
+    navigator: { clipboard: { async writeText(value) { copied.push(value); } } },
     fetch: async (url, options) => {
       calls.push({ url, options });
       const reply = replies.shift();
@@ -48,7 +55,7 @@ function setup(replies = [], auth) {
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../dist/app.js'), 'utf8'), context);
   return {
-    get, calls, forms,
+    get, calls, forms, copied,
     select(name, size) { get('file').events.change({ target: { files: [{ name, size }] } }); },
     analyze() { return get('analyze').events.click(); },
   };
@@ -60,19 +67,136 @@ const completed = {
   result: { reportProvider: 'LOCAL_TEMPLATE', report: { status: 'INSUFFICIENT_DATA', summary: '특징 추출 완료', observedFeatures: ['3초'], analysisLimitations: ['진단 불가'], recommendedChecks: ['재녹음'] } },
 };
 
-test('S3 업로드부터 결과와 차량 이력까지 실제 API 순서로 표시한다', async () => {
-  const app = setup([{ status: 201, body: uploaded }, { status: 204, body: null }, { status: 202, body: created }, { status: 200, body: completed }, { status: 200, body: { items: [completed] } }]);
+test('S3 업로드에서 보고서까지 표시하고 비교 대상이 없으면 비교 영역을 숨긴다', async () => {
+  const app = setup([{ status: 201, body: uploaded }, { status: 204, body: null }, { status: 202, body: created }, { status: 200, body: completed }]);
   app.select('record.wav', 1024);
   await app.analyze();
   assert.equal(app.get('result-panel').hidden, false);
   assert.equal(app.get('result-summary').textContent, '특징 추출 완료');
-  assert.equal(app.get('result-title').textContent, '음향 특징 추출 완료');
-  assert.equal(app.get('history').children.length, 1);
-  assert.deepEqual(app.calls.map((call) => new URL(call.url).pathname), ['/api/uploads', '/', '/api/analyses', '/api/analyses/analysis-1', '/api/vehicles/demo-car/analyses']);
+  assert.equal(app.get('result-title').textContent, '소리 특징을 확인했어요');
+  assert.equal(app.get('history'), null);
+  assert.equal(app.get('previous-recording-changes').parentElement.hidden, true);
+  assert.deepEqual(app.calls.map((call) => new URL(call.url).pathname), ['/api/uploads', '/', '/api/analyses', '/api/analyses/analysis-1']);
   assert.equal(app.calls[0].options.headers['X-API-Key'], undefined, '브라우저 API 요청에 키가 없어야 한다');
   assert.equal(app.calls[1].options.headers, undefined, 'S3에는 API 키를 보내지 않는다');
   assert.equal(app.forms[0].fields.at(-1)[0], 'file', 'S3 form에서 파일은 마지막 필드');
-  assert.equal(JSON.parse(app.calls[2].options.body).recordingContext.operatingState, 'IDLE');
+  const { recordingContext } = JSON.parse(app.calls[2].options.body);
+  assert.equal(recordingContext.operatingState, null);
+  assert.equal(recordingContext.targetSystem, undefined);
+  assert.equal(app.get('result-scope').textContent, '녹음 특징 요약');
+});
+
+test('비교 가능한 이전 녹음이 있으면 가장 최근 기록의 측정값 차이만 표시한다', async () => {
+  const result = { ...completed, result: { ...completed.result, comparison: {
+    status: 'COMPARABLE_HISTORY_FOUND', references: [
+      { analysisId: 'previous-id', createdAt: '2026-11-30T12:00:00Z', changes: {
+        rms: { percentChange: 12.34 }, dominantFrequencyHz: { delta: -5 },
+      } },
+      { analysisId: 'older-id', changes: { rms: { percentChange: 90 } } },
+    ],
+  } } };
+  const app = setup([{ status: 201, body: uploaded }, { status: 204, body: null },
+    { status: 202, body: created }, { status: 200, body: result }]);
+  app.select('record.wav', 1024);
+  await app.analyze();
+  const changes = app.get('previous-recording-changes');
+  assert.equal(changes.parentElement.hidden, false);
+  assert.deepEqual(changes.children.map((child) => child.textContent), [
+    '녹음 신호 크기 · 이전보다 12.3% 커요', '가장 두드러진 주파수 · 이전보다 5Hz 낮아요',
+  ]);
+  assert.match(app.get('previous-recording-date').textContent, /같은 차량/);
+  assert.doesNotMatch(app.get('previous-recording-date').textContent, /previous-id|older-id/);
+});
+
+test('운전자가 부품을 몰라도 선택한 상황에 맞는 참고음 비교를 요청한다', async () => {
+  for (const [situation, state, target, label] of [
+    ['STARTUP', 'STARTUP', 'starter_motor', '스타터 모터'], ['IDLE', 'IDLE', 'drive_belt_system', '겉벨트·텐셔너'],
+    ['IDLE_IRREGULAR', 'IDLE', 'ignition_idle', '점화 계통·불규칙 공회전'],
+  ]) {
+    const analysis = { ...completed, recordingContext: { targetSystem: target }, result: {
+      ...completed.result, assessment: { referenceSelection: { setId: 'TEST-01', reasons: ['공회전 조건 일치'] } },
+    } };
+    const app = setup([{ status: 201, body: uploaded }, { status: 204, body: null },
+      { status: 202, body: created }, { status: 200, body: analysis }, { status: 200, body: { items: [] } }]);
+    app.get('recording-situation').value = situation;
+    app.get('recording-situation').events.change();
+    app.select('record.wav', 1024);
+    await app.analyze();
+    const { recordingContext } = JSON.parse(app.calls[2].options.body);
+    assert.equal(recordingContext.targetSystem, target);
+    assert.equal(recordingContext.operatingState, state);
+    assert.equal(app.get('result-scope').textContent, `비교 기준 · ${label} 참고음`);
+    assert.match(app.get('reference-selection-title').textContent, /TEST-01/);
+    assert.equal(app.get('reference-selection-reasons').children[0].textContent, '공회전 조건 일치');
+  }
+});
+
+test('정비소 메모는 녹음 상황과 측정·판정값으로 만들고 복사할 수 있다', async () => {
+  const analysis = { ...completed, recordingContext: { targetSystem: 'drive_belt_system', operatingState: 'IDLE' },
+    result: { ...completed.result,
+      assessment: { provider: 'NXTCLOUD_GPT', status: 'ABNORMAL_SUSPECTED', referenceDataGaps: ['operatingState'] },
+      features: { highFrequency: { events: [{ durationSeconds: 0.2 }, { durationSeconds: 2.864 }] } },
+    },
+  };
+  const app = setup([{ status: 201, body: uploaded }, { status: 204, body: null },
+    { status: 202, body: created }, { status: 200, body: analysis }, { status: 200, body: { items: [] } }]);
+  app.select('record.wav', 1024);
+  await app.analyze();
+  assert.match(app.get('data-gaps').children[0].textContent, /녹음 위치/);
+  assert.match(app.get('data-gaps').children[1].textContent, /참고음의 작동 상황/);
+  await app.get('copy-mechanic-note').events.click();
+  assert.equal(app.copied[0], app.get('mechanic-note-preview').textContent);
+  assert.match(app.copied[0], /차가 멈춰 있을 때/);
+  assert.match(app.copied[0], /2\.9초/);
+  assert.match(app.copied[0], /이상 의심/);
+  assert.match(app.copied[0], /겉벨트·텐셔너 쪽을 포함해/);
+  assert.equal(app.get('inspection-focus').hidden, false);
+  assert.match(app.get('inspection-target').textContent, /이 계통의 이상 참고음과 비슷한 특징/);
+  assert.doesNotMatch(app.copied[0], /analysis-1|demo-car/);
+});
+
+test('정상·판단 불가·호출 실패에서는 점검할 계통을 제안하지 않는다', async () => {
+  for (const [provider, status] of [
+    ['NXTCLOUD_GPT', 'NORMAL_SUSPECTED'], ['NXTCLOUD_GPT', 'INSUFFICIENT_DATA'],
+    ['LOCAL_FALLBACK', 'ABNORMAL_SUSPECTED'],
+  ]) {
+    const analysis = { ...completed, recordingContext: { targetSystem: 'ignition_idle' },
+      result: { ...completed.result, assessment: { provider, status } } };
+    const app = setup([{ status: 201, body: uploaded }, { status: 204, body: null },
+      { status: 202, body: created }, { status: 200, body: analysis }, { status: 200, body: { items: [] } }]);
+    app.select('record.wav', 1024);
+    await app.analyze();
+    assert.equal(app.get('inspection-focus').hidden, true);
+    assert.doesNotMatch(app.get('mechanic-note-preview').textContent, /쪽을 포함해/);
+  }
+});
+
+test('상황을 고르지 않으면 일반 분석으로 넘어가지 않는다', async () => {
+  const app = setup();
+  app.get('recording-situation').value = '';
+  app.select('record.wav', 1024);
+  await app.analyze();
+  assert.equal(app.calls.length, 0);
+  assert.match(app.get('error').textContent, /상황을 선택/);
+});
+
+test('자동 판정이 애매하면 상황을 확인하고 같은 파일로 다시 요청한다', async () => {
+  const uncertain = { ...completed, result: { ...completed.result,
+    situationInference: { operatingState: null, targetSystem: null, reason: '선명한 시동음이 없어요.' } } };
+  const confirmed = { ...completed, recordingContext: { operatingState: 'STARTUP', targetSystem: 'starter_motor' } };
+  const responses = (analysis) => [{ status: 201, body: uploaded }, { status: 204, body: null },
+    { status: 202, body: created }, { status: 200, body: analysis }];
+  const app = setup([...responses(uncertain), ...responses(confirmed)]);
+  app.select('record.wav', 1024);
+  await app.analyze();
+  assert.equal(app.get('recording-confirmation').hidden, false);
+  assert.match(app.get('recording-inference-reason').textContent, /시동음/);
+  app.get('confirmed-situation').value = 'STARTUP';
+  app.get('confirmed-situation').events.change();
+  await app.get('confirm-recording').events.click();
+  assert.equal(JSON.parse(app.calls[6].options.body).recordingContext.targetSystem, 'starter_motor');
+  assert.equal(app.forms[0].fields.at(-1)[1], app.forms[1].fields.at(-1)[1]);
+  assert.equal(app.get('recording-inference').hidden, true);
 });
 
 test('로컬 PUT 업로드는 프록시 경유로 Content-Type만 보낸다', async () => {
@@ -105,6 +229,34 @@ test('하이쿠 보고서의 출처를 결과 화면에 표시한다', async () 
   app.select('record.wav', 1024);
   await app.analyze();
   assert.equal(app.get('report-provider').textContent, 'Claude Haiku 5.5 보고서');
+});
+
+test('판정과 두 가지 다음 행동을 먼저 보여주고 상세 내용은 접는다', async () => {
+  const result = { ...completed, result: { ...completed.result,
+    reportProvider: 'NXTCLOUD_HAIKU',
+    assessment: { provider: 'NXTCLOUD_GPT', status: 'ABNORMAL_SUSPECTED', reason: '높은 소리가 길게 이어졌어요.' },
+    report: { ...completed.result.report, recommendedChecks: ['같은 위치에서 다시 녹음', '정비 시 음원 공유', '녹음 거리 기록'] },
+  } };
+  const app = setup([{ status: 201, body: uploaded }, { status: 204, body: null },
+    { status: 202, body: created }, { status: 200, body: result }, { status: 200, body: { items: [] } }]);
+  app.select('record.wav', 1024);
+  await app.analyze();
+  assert.equal(app.get('result-title').textContent, '이상 의심');
+  assert.equal(app.get('report-details').open, false);
+  assert.equal(app.get('checks').children.length, 2);
+  assert.equal(app.get('extra-checks').children[0].textContent, '녹음 거리 기록');
+});
+
+test('이전 HTML에 세부 보고서 요소가 없어도 새 스크립트가 결과를 표시한다', async () => {
+  const legacyIds = new Set(reportIds);
+  legacyIds.delete('report-details');
+  legacyIds.delete('extra-checks');
+  const app = setup([{ status: 201, body: uploaded }, { status: 204, body: null },
+    { status: 202, body: created }, { status: 200, body: completed }, { status: 200, body: { items: [] } }], undefined, legacyIds);
+  app.select('record.wav', 1024);
+  await app.analyze();
+  assert.equal(app.get('result-panel').hidden, false);
+  assert.equal(app.get('result-summary').textContent, '특징 추출 완료');
 });
 
 test('배포 화면은 Gateway에만 로그인 토큰을 보내고 하이쿠 보고서를 표시한다', async () => {
@@ -141,6 +293,7 @@ test('스타터는 시동 조건을 선택하고 발전기는 전기 부하를 �
     { status: 202, body: created }, { status: 200, body: completed }, { status: 200, body: { items: [] } }];
   for (const [target, state] of [['starter_motor', 'STARTUP'], ['alternator', 'IDLE']]) {
     const app = setup(responses());
+    app.get('recording-situation').value = state === 'STARTUP' ? 'IDLE' : 'STARTUP';
     app.get('target-system').value = target;
     app.get('target-system').events.change();
     app.get('electrical-load').value = 'false';
@@ -162,6 +315,18 @@ test('20MiB 초과, 빈 파일, 지원하지 않는 확장자를 거부한다', 
     assert.equal(app.get('error').hidden, false);
     assert.equal(app.get('analyze').disabled, true);
   }
+});
+
+test('MP4 미리 듣기에 실패해도 영상으로 업로드해 서버에서 분석한다', async () => {
+  const app = setup([{ status: 201, body: uploaded }, { status: 204, body: null },
+    { status: 202, body: created }, { status: 200, body: completed }, { status: 200, body: { items: [] } }]);
+  app.select('record.MP4', 1024);
+  app.get('player').events.error();
+  assert.equal(app.get('analyze').disabled, false);
+  assert.match(app.get('preview-note').textContent, /서버에서 소리를 확인/);
+  await app.analyze();
+  assert.equal(JSON.parse(app.calls[0].options.body).contentType, 'video/mp4');
+  assert.equal(app.get('result-panel').hidden, false);
 });
 
 test('서버 오류를 표시하고 결과를 만들지 않는다', async () => {

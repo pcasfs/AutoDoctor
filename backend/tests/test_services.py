@@ -78,15 +78,18 @@ def test_nxtcloud_haiku_uses_separate_bearer_key_and_validates_report(monkeypatc
         assert options["follow_redirects"] is False
         request_body = options["json"]
         assert request_body["model"] == "bedrock-haiku"
+        assert request_body["max_tokens"] == 2400
         assert request_body["messages"][0]["role"] == "system"
-        assert json.loads(request_body["messages"][1]["content"])["currentFeatures"]["dominantFrequencyHz"] == 440
+        report_input = json.loads(request_body["messages"][1]["content"])
+        assert report_input["currentFeatures"]["dominantFrequencyHz"] == 440
+        assert report_input["recordingSituation"] == "시동 후 차가 멈춰 있을 때"
         message = {"choices": [{"message": {"content": "```json\n" + json.dumps(payload) + "\n```"}}]}
         return httpx.Response(status, json=message, request=httpx.Request("POST", url))
 
     monkeypatch.setattr("app.report.httpx.post", mock_post)
     settings = Settings(_env_file=None, report_mode="nxtcloud", api_key="app-key", llm_api_key="model-key")
     features = {"durationSeconds": 2, "dominantFrequencyHz": 440, "clippingRatio": 0}
-    report, provider, warning = generate_report(features, settings)
+    report, provider, warning = generate_report(features, settings, operating_state="IDLE")
     if status == 200:
         assert provider == "NXTCLOUD_HAIKU"
         assert warning is None

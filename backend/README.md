@@ -99,6 +99,27 @@ $env:API_KEY = "local-assessment-demo"
 
 결과의 `assessment.status`는 `NORMAL_SUSPECTED`, `ABNORMAL_SUSPECTED`, `INSUFFICIENT_DATA` 중 하나입니다. 해당 대상의 참고음이 없거나 시동·공회전 조건이 맞지 않으면 특징을 표시하고 판단을 보류합니다. GPT 호출에 실패해도 분석은 완료되며 `ASSESSMENT_GENERATION_FAILED` 경고를 남깁니다.
 
+### 점화 계통 참고음 여러 쌍 등록
+
+`ASSESSMENT_REFERENCE_DIR` 아래 `ignition_idle/` 폴더에 정상·이상 참고음 한 쌍당 JSON 파일 하나를 둡니다. 파일명에서 `.json`을 뺀 값이 결과에 표시할 세트 ID입니다. 영문, 숫자, 밑줄, 하이픈으로 중립적인 ID를 붙입니다. 두 녹음 모두 공회전으로 확인된 세트만 이 폴더에 등록합니다.
+
+```powershell
+New-Item -ItemType Directory -Force data/assessment/ignition_idle
+..\.venv\Scripts\python.exe -m scripts.prepare_assessment --target ignition_idle --normal "C:\녹음\normal.wav" --abnormal "C:\녹음\abnormal.wav" --contexts "C:\녹음\context.json" --output data/assessment/ignition_idle/IDLE-01.json
+```
+
+조건 JSON의 `normalReference`와 `abnormalReference` 양쪽에 `operatingState`를 `IDLE`로 적습니다. 차종, 녹음 위치, 예열 상태, 전기 부하, RPM은 확인한 값만 적습니다. 예를 들어 `{"normalReference":{"operatingState":"IDLE"},"abnormalReference":{"operatingState":"IDLE"}}`는 공회전 외의 조건이 미상인 세트입니다.
+
+서버를 다시 시작하면 폴더의 세트를 읽습니다. 공회전 세트 중 두 참고음과 일치하는 조건이 많은 순으로 고르고, 동률이면 차이가 확인된 조건이 적은 세트, RPM 차이가 작은 세트, 세트 ID 순으로 고릅니다. 두 참고음 모두 검사음과 150rpm 이내이면 RPM 조건이 비슷한 것으로 셉니다. 150rpm은 참고음 선택을 위한 초기 설정값입니다. 결과에는 선택된 ID와 비교 조건을 표시하며 GPT에는 선택된 정상·이상 한 쌍만 보냅니다.
+
+점화 계통 세트 폴더가 비면 기존 `ignition_idle.json`을 사용합니다. `ASSESSMENT_REFERENCE_FILE`을 지정한 경우 그 파일의 분석 항목은 해당 파일을 우선합니다. 팀이 정답을 평가하는 검사음은 참고음으로 겸용하지 않습니다.
+
+### 녹음 상황 자동 추정
+
+사용자가 `잘 모르겠어요`를 고르면 시동 전환이나 지속적인 엔진 소리의 단서를 확인합니다. 뚜렷한 시동 패턴은 스타터 모터 참고음과 비교하고, 공회전으로 추정되며 높은 소리가 이어지는 경우에는 겉벨트 참고음과 비교합니다. 어느 쪽인지 구분하거나 공회전에서 비교할 계통을 고르기 어려우면 화면에서 상황을 확인할 수 있습니다. 사용자가 확인하면 선택한 파일로 새 분석을 요청합니다.
+
+자동 추정과 사용자가 입력한 상황은 별도로 기록합니다. 이 기능의 초기 규칙은 시연용 자료와 합성 신호로 검증하며, 판정 성능은 별도 차량의 녹음으로 확인해야 합니다.
+
 ### 로컬에서 검사 음원 반복 평가
 
 검사 파일 목록을 JSON 배열로 저장합니다. 아래 예시의 `audio`는 목록 파일을 기준으로 한 상대 경로 또는 절대 경로입니다. `expected`에는 후보 라벨을 적고, 확인되지 않았으면 생략합니다. `context`에는 서비스에서 입력하는 것과 동일한 녹음 조건을 기록합니다.

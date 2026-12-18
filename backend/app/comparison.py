@@ -21,7 +21,7 @@ def compare_history(features, context, history, limit=3):
             reason = "MODEL_VERSION_MISMATCH"
         elif previous.get("sampleRate") != features["sampleRate"]:
             reason = "SAMPLE_RATE_MISMATCH"
-        elif any(context.get(k) is None or old_context.get(k) is None for k in ("rpm", "engineWarm")):
+        elif any(context.get(k) is None or old_context.get(k) is None for k in ("rpm", "engineWarm", "operatingState")):
             reason = "RECORDING_CONTEXT_INCOMPLETE"
         elif any(context.get(k) != old_context.get(k) for k in
                  ("location", "operatingState", "engineWarm", "rpm", "electricalLoad", "targetSystem")):

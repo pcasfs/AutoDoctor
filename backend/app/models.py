@@ -32,7 +32,7 @@ class StrictModel(BaseModel):
 
 class UploadRequest(StrictModel):
     filename: str = Field(min_length=1, max_length=200)
-    contentType: Literal["audio/wav", "audio/x-wav", "audio/mp4", "audio/m4a", "audio/mpeg", "audio/webm", "audio/ogg", "audio/flac"]
+    contentType: Literal["audio/wav", "audio/x-wav", "audio/mp4", "audio/m4a", "audio/mpeg", "audio/webm", "audio/ogg", "audio/flac", "video/mp4"]
 
 
 class SampleContext(StrictModel):
@@ -46,7 +46,7 @@ class SampleContext(StrictModel):
 
 class RecordingContext(SampleContext):
     location: str = Field(default="엔진룸 주변", max_length=100)
-    operatingState: Literal["IDLE", "STARTUP"] = "IDLE"
+    operatingState: Literal["IDLE", "STARTUP"] | None = "IDLE"
     targetSystem: TargetSystem | None = None
 
     @model_validator(mode="after")

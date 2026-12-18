@@ -7,7 +7,7 @@ import soundfile as sf
 from scipy.signal import butter, find_peaks, sosfilt, spectrogram, welch
 
 
-def extract_features(source, output, settings, *, include_high_frequency=False, target=None):
+def extract_features(source, output, settings, *, include_high_frequency=False, target=None, infer_situation=False):
     # Bound decoding to max duration + 1 second; reject long input rather than silently truncate.
     try:
         subprocess.run([
@@ -42,10 +42,25 @@ def extract_features(source, output, settings, *, include_high_frequency=False, 
         "mfccMean": np.mean(mfcc, axis=1).tolist(),
         "mfccStd": np.std(mfcc, axis=1).tolist(), "clippingRatio": clipping,
     }
-    if include_high_frequency or target in {"drive_belt_system", "alternator"}:
-        features["highFrequency"] = high_frequency_events(y, sr)
+    starter = starter_features(y, sr) if infer_situation or target == "starter_motor" else None
+    high_frequency = None
+    if infer_situation:
+        inference = infer_recording_situation(y, sr, starter, clipping)
+        if inference["operatingState"] == "STARTUP":
+            target = "starter_motor"
+        elif inference["operatingState"] == "IDLE":
+            high_frequency = high_frequency_events(y, sr)
+            if any(event["durationSeconds"] >= 0.5 for event in high_frequency["events"]):
+                target = "drive_belt_system"
+                inference["reason"] += " 이어지는 높은 소리가 있어 겉벨트 참고음과 비교해요."
+            else:
+                inference["reason"] += " 비교할 계통을 고를 단서가 부족해요."
+        inference["targetSystem"] = target
+        features["situationInference"] = inference
+    if high_frequency is not None or include_high_frequency or target in {"drive_belt_system", "alternator"}:
+        features["highFrequency"] = high_frequency if high_frequency is not None else high_frequency_events(y, sr)
     if target == "starter_motor":
-        features["starter"] = starter_features(y, sr)
+        features["starter"] = starter
     elif target == "timing_chain":
         features["impacts"] = impact_features(y, sr)
     elif target == "ignition_idle":
@@ -152,6 +167,47 @@ def starter_features(y, sample_rate):
         "preTransitionDurationSeconds": round((transition - start) * ENVELOPE_STEP, 3) if transition is not None else None,
         **pulse_metrics(segment),
     }
+
+
+def infer_recording_situation(y, sample_rate, starter, clipping):
+    # Initial acoustic rules for routing a comparison. Ambiguous recordings stay unclassified.
+    window = sample_rate // 2
+    if len(y) < 6 * window or clipping > 0.01:
+        return {"operatingState": None, "reason": "녹음이 짧거나 소리가 찌그러져 시동과 공회전을 구분하기 어려워요."}
+
+    windows = y[:len(y) // window * window].reshape(-1, window)
+    frequency, power = welch(windows, fs=sample_rate, nperseg=window, axis=-1)
+    low = (frequency >= 20) & (frequency <= 350)
+    tones = frequency[low][power[:, low].argmax(axis=1)]
+    low_power = power[:, low].sum(axis=1)
+    total_power = np.maximum(power.sum(axis=1), 1e-12)
+    levels = np.sqrt(np.mean(windows**2, axis=1))
+    harmonics = np.abs(frequency[None, :] - 2 * tones[:, None]) <= 6
+    harmonic_present = (power * harmonics).sum(axis=1) >= low_power * 0.025
+    # Ignore the first second or so when checking for a steady engine sound after startup.
+    tail = slice(2, None)
+    steady_tone = float(np.median(tones[tail]))
+    nearby_tone = np.abs(tones - steady_tone) <= max(10, steady_tone * 0.18)
+    engine_windows = (low_power / total_power >= 0.15) & nearby_tone
+    tail_level = float(np.median(levels[tail]))
+    sustained_tail = (engine_windows[tail].mean() >= 0.75 and (engine_windows & harmonic_present)[tail].mean() >= 0.5
+                      and tail_level > 1e-4)
+    onset = starter["onsetSeconds"]
+    transition = starter["transitionCandidateSeconds"]
+    early_level = float(np.median(levels[:2]))
+    early_transition = transition is not None and 0.4 <= transition <= 1.5
+    early_change = (early_level >= 1.8 * tail_level or early_level <= 0.5 * tail_level
+                    or abs(float(np.median(tones[:2])) - steady_tone) > max(16, steady_tone * 0.25)
+                    or early_transition)
+    if sustained_tail and onset is not None and onset <= 0.6 and starter["pulseCount"] >= 3 and early_change:
+        return {"operatingState": "STARTUP", "reason": "초반에 짧은 반복음이 나타난 뒤 일정한 엔진음으로 바뀌는 패턴을 찾았어요."}
+
+    quiet, loud = np.percentile(levels, [10, 90])
+    if (engine_windows.mean() >= 0.8 and engine_windows[:2].all() and (engine_windows & harmonic_present).mean() >= 0.5
+            and not early_transition
+            and quiet > 1e-4 and loud <= 2 * quiet):
+        return {"operatingState": "IDLE", "reason": "시동 전환 없이 비슷한 높이의 엔진음이 처음부터 일정하게 이어졌어요."}
+    return {"operatingState": None, "reason": "시동 전환이나 일정한 공회전 소리가 충분히 뚜렷하지 않아요."}
 
 
 def impact_features(y, sample_rate):

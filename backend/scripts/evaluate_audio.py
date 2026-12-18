@@ -60,7 +60,8 @@ def evaluate(case, source, normalized, references, settings):
     try:
         assessment = summarize_assessment(target, comparison_audio(features, case.context), references, settings)
         comparison = compare_history(features, row["context"], [])
-        report, provider, warning = generate_report(features, settings, comparison, assessment)
+        report, provider, warning = generate_report(features, settings, comparison, assessment,
+                                                    operating_state=case.context.operatingState)
     finally:
         app_logger.removeHandler(handler)
         handler.close()
@@ -96,6 +97,11 @@ def markdown(rows):
     for row in rows:
         lines.extend(["", f"## {row['id']}", ""])
         assessment = row.get("assessment", {})
+        selection = assessment.get("referenceSelection")
+        if selection:
+            lines.extend([f"**선택한 참고음** · {selection['setId'] or '없음'}", ""])
+            lines.extend(f"- {reason}" for reason in selection["reasons"])
+            lines.append("")
         if assessment.get("reason"):
             lines.extend(["**GPT 근거**", "", assessment["reason"], ""])
         lines.extend(f"- {item}" for item in assessment.get("observedFeatures", []))

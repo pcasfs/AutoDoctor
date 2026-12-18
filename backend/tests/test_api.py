@@ -33,8 +33,8 @@ def client(tmp_path):
         yield client
 
 
-def upload(client, data, content_type="audio/wav"):
-    response = client.post("/uploads", json={"filename": "../../sample.wav", "contentType": content_type})
+def upload(client, data, content_type="audio/wav", filename="../../sample.wav"):
+    response = client.post("/uploads", json={"filename": filename, "contentType": content_type})
     assert response.status_code == 201
     target = response.json()
     response = client.put(target["upload"]["url"], content=data, headers={"Content-Type": content_type})
@@ -75,6 +75,48 @@ def test_real_audio_pipeline_and_idempotency(client):
     assert history[0]["analysisId"] == aid
 
 
+def test_unknown_recording_situation_returns_features_without_part_assessment(client):
+    uid = upload(client, wav_bytes())
+    response = client.post("/analyses", json={"vehicleId": "car-001", "uploadId": uid,
+                                             "recordingContext": {"operatingState": None}})
+    assert response.status_code == 202
+    result = wait_result(client, response.json()["analysisId"])
+    assert result["status"] == "COMPLETED"
+    assert result["recordingContext"]["operatingState"] is None
+    assert result["recordingContext"]["targetSystem"] is None
+    assert result["result"]["assessment"]["modelVersion"] is None
+    assert result["result"]["situationInference"]["operatingState"] is None
+    assert result["result"]["features"]["dominantFrequencyHz"] == pytest.approx(440, abs=5)
+
+
+@pytest.mark.parametrize(("is_startup", "state", "target"), [
+    (True, "STARTUP", "starter_motor"), (False, "IDLE", "drive_belt_system"),
+])
+def test_acoustic_situation_routes_unknown_recording(tmp_path, is_startup, state, target):
+    rate = 16000
+    t = np.arange(4 * rate) / rate
+    samples = 0.08 * np.sin(2 * np.pi * 50 * t) + 0.05 * np.sin(2 * np.pi * 100 * t)
+    if is_startup:
+        first = t < 1
+        samples[first] = (0.12 + 0.08 * np.sin(2 * np.pi * 9 * t[first])) * np.sin(2 * np.pi * 105 * t[first])
+    else:
+        samples += 0.12 * np.sin(2 * np.pi * 2100 * t)
+    wave = io.BytesIO()
+    sf.write(wave, samples, rate, format="WAV", subtype="PCM_16")
+    settings = Settings(_env_file=None, data_dir=tmp_path, assessment_mode="off", report_mode="local")
+    with TestClient(create_app(settings)) as client:
+        uid = upload(client, wave.getvalue())
+        response = client.post("/analyses", json={"vehicleId": "car", "uploadId": uid,
+                                                 "recordingContext": {"operatingState": None}})
+        assert response.status_code == 202
+        completed = wait_result(client, response.json()["analysisId"])
+    assert completed["status"] == "COMPLETED", completed
+    assert completed["recordingContext"]["operatingState"] is None
+    result = completed["result"]
+    assert result["situationInference"]["operatingState"] == state
+    assert result["assessment"]["targetSystem"] == target
+
+
 def test_mock_assessment_measures_high_frequency_and_reaches_report(tmp_path):
     rate = 16000
     t = np.arange(2 * rate) / rate
@@ -110,6 +152,7 @@ def test_mock_assessment_measures_high_frequency_and_reaches_report(tmp_path):
         result = response["result"]
         assert result["assessment"]["status"] == "INSUFFICIENT_DATA"
         assert result["assessment"]["provider"] == "MOCK"
+        assert result["assessment"]["referenceDataGaps"] == ["operatingState", "location"]
         assert any("검사음 2개, 정상 참고음 0개, 이상 참고음 2개" in line
                    for line in result["report"]["observedFeatures"])
 
@@ -160,6 +203,9 @@ def test_model_assessment_and_haiku_handoff(tmp_path, monkeypatch, target, state
             assert body["targetSystem"] == target
             assert set(body) == {"targetSystem", "featureVersion", "preprocessingVersion",
                                  "normalReference", "abnormalReference", "test"}
+            if target == "ignition_idle":
+                assert body["normalReference"]["recordingContext"]["rpm"] == 800
+                assert body["abnormalReference"]["recordingContext"]["rpm"] == 800
             if gpt_reply is None:
                 return '{"status": "invalid"}'
             return json.dumps({"status": gpt_reply, "reason": "비교 근거", "limitation": "녹음 조건 한계"})
@@ -186,10 +232,19 @@ def test_model_assessment_and_haiku_handoff(tmp_path, monkeypatch, target, state
     refs = AssessmentReferences(targetSystem=target, featureVersion=FEATURE_VERSIONS[target],
                                 normalReference=sample, abnormalReference=sample)
     (reference_dir / f"{target}.json").write_text(refs.model_dump_json(), encoding="utf-8")
+    context = {"targetSystem": target, "operatingState": state}
+    if target == "ignition_idle":
+        pool = reference_dir / target
+        pool.mkdir()
+        for set_id, rpm in (("IDLE-01", 1400), ("IDLE-02", 800)):
+            candidate = comparison_audio(features, SampleContext(operatingState=state, rpm=rpm))
+            pair = AssessmentReferences(targetSystem=target, featureVersion=FEATURE_VERSIONS[target],
+                                        normalReference=candidate, abnormalReference=candidate)
+            (pool / f"{set_id}.json").write_text(pair.model_dump_json(), encoding="utf-8")
+        context["rpm"] = 820
 
     with TestClient(create_app(settings), headers={"X-API-Key": "backend-key"}) as client:
         uid = upload(client, audio)
-        context = {"targetSystem": target, "operatingState": state}
         response = client.post("/analyses", json={"vehicleId": "car-001", "uploadId": uid, "recordingContext": context})
         assert response.status_code == 202, response.text
         completed = wait_result(client, response.json()["analysisId"])
@@ -199,6 +254,10 @@ def test_model_assessment_and_haiku_handoff(tmp_path, monkeypatch, target, state
     assert result["reportProvider"] == "NXTCLOUD_HAIKU"
     assert result["assessment"]["status"] == (gpt_reply or "INSUFFICIENT_DATA")
     assert result["assessment"]["provider"] == ("NXTCLOUD_GPT" if gpt_reply else "LOCAL_FALLBACK")
+    if target == "ignition_idle":
+        selection = result["assessment"]["referenceSelection"]
+        assert selection["setId"] == "IDLE-02"
+        assert any("20rpm" in reason for reason in selection["reasons"])
     assert result["warnings"] == ([] if gpt_reply else ["ASSESSMENT_GENERATION_FAILED"])
 
 
@@ -242,6 +301,28 @@ def test_m4a_input_is_decoded(client, tmp_path):
     result = wait_result(client, aid)
     assert result["status"] == "COMPLETED", result
     assert result["result"]["features"]["dominantFrequencyHz"] == pytest.approx(440, abs=5)
+
+
+@pytest.mark.parametrize("has_audio", [True, False])
+def test_mp4_uses_audio_track(client, tmp_path, has_audio):
+    source = tmp_path / "tone.wav"
+    source.write_bytes(wav_bytes())
+    mp4 = tmp_path / "video.mp4"
+    command = [imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+               "color=size=32x32:rate=10:duration=2"]
+    if has_audio:
+        command.extend(["-i", str(source), "-c:a", "aac"])
+    command.extend(["-c:v", "mpeg4", str(mp4)])
+    subprocess.run(command, check=True, capture_output=True, timeout=30)
+    uid = upload(client, mp4.read_bytes(), "video/mp4", filename="video.mp4")
+    aid = client.post("/analyses", json={"vehicleId": "car-mp4", "uploadId": uid}).json()["analysisId"]
+    result = wait_result(client, aid)
+    if has_audio:
+        assert result["status"] == "COMPLETED", result
+        assert result["result"]["features"]["dominantFrequencyHz"] == pytest.approx(440, abs=5)
+    else:
+        assert result["status"] == "FAILED"
+        assert result["errorCode"] == "AUDIO_DECODE_FAILED"
 
 
 def test_auth_and_size_limit(tmp_path):

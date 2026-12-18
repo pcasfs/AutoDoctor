@@ -133,7 +133,7 @@ def test_lambda_enqueues_work_and_reads_existing_ec2_worker_result(cloud, monkey
         "summary": "테스트용 하이쿠 요약", "observedFeatures": [],
         "analysisLimitations": ["테스트용 한계"], "recommendedChecks": [],
     }
-    monkeypatch.setattr("app.worker.generate_report", lambda *args: (report_fixture, "NXTCLOUD_HAIKU", None))
+    monkeypatch.setattr("app.worker.generate_report", lambda *args, **kwargs: (report_fixture, "NXTCLOUD_HAIKU", None))
     Worker(worker_db, storage, settings).process(job)
     status, completed = lookup(analysis_id)
     assert status == 200

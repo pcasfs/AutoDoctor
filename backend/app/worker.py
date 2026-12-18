@@ -57,16 +57,25 @@ class Worker:
             with TemporaryDirectory(prefix="auto-doctor-") as tmp:
                 source, wav = Path(tmp) / "source", Path(tmp) / "normalized.wav"
                 self.storage.download(upload["object_key"], source)
-                features = extract_features(source, wav, self.settings, target=target)
+                infer_situation = target is None and "operatingState" in context and context["operatingState"] is None
+                features = extract_features(source, wav, self.settings, target=target, infer_situation=infer_situation)
+                inference = features.pop("situationInference", None)
+                if inference is not None:
+                    target = inference["targetSystem"]
                 processed_key = self.storage.save_wav(job["vehicle_id"], aid, wav)
             history = self.db.history(job["vehicle_id"], self.settings.history_candidates, 0, before=job["created_at"])
             comparison = compare_history(features, context, history, self.settings.history_references)
             assessment = {"status": "INSUFFICIENT_DATA", "modelVersion": None, "anomalyScore": None}
             if target is not None:
                 sample_context = SampleContext.model_validate({key: context[key] for key in SampleContext.model_fields if key in context})
+                if inference is not None:
+                    sample_context.operatingState = inference["operatingState"]
                 sample = comparison_audio(features, sample_context)
                 assessment = summarize_assessment(target, sample, self.assessment_references.get(target), self.settings)
-            report, provider, warning = generate_report(features, self.settings, comparison, assessment)
+                if inference is not None:
+                    assessment["analysisLimitations"].insert(0, "시동·공회전 구분은 녹음에서 추정한 조건이에요.")
+            report, provider, warning = generate_report(features, self.settings, comparison, assessment,
+                                                        operating_state=context.get("operatingState"))
             if target is not None:
                 observations = assessment["observedFeatures"]
                 if assessment["provider"] != "NXTCLOUD_GPT":
@@ -82,6 +91,8 @@ class Worker:
                       "pipelineVersion": "1.1.0", "preprocessingVersion": PREPROCESSING_VERSION,
                       "comparison": comparison, "audioKey": upload["object_key"], "processedKey": processed_key,
                       "reportKey": f"reports/{job['vehicle_id']}/{aid}.json"}
+            if inference is not None:
+                result["situationInference"] = inference
             self.storage.save_report(aid, result)
             self.db.finish(aid, result=result, claim_token=job.get("claim_token"))
         except Exception as exc:

@@ -1,5 +1,7 @@
 import json
 import logging
+import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -158,35 +160,127 @@ def load_references(path: Path, sample_rate: int):
     return references
 
 
+@dataclass(frozen=True)
+class ReferenceSet:
+    id: str
+    references: AssessmentReferences
+    match_conditions: bool = False
+
+
+def load_ignition_pool(directory, sample_rate):
+    sets = []
+    for path in sorted(directory.glob("*.json")):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", path.stem):
+            raise ValueError(f"{path.name}: invalid reference set ID")
+        refs = load_references(path, sample_rate)
+        if refs.targetSystem != "ignition_idle" or any(
+            audio.recordingContext.operatingState != "IDLE"
+            for audio in (refs.normalReference, refs.abnormalReference)
+        ):
+            raise ValueError(f"{path.name}: ignition reference pairs require two confirmed idle recordings")
+        sets.append(ReferenceSet(path.stem, refs, match_conditions=True))
+    return tuple(sets)
+
+
 def assessment_reference_sets(settings):
     related = {}
     directory = settings.assessment_reference_dir
     if directory is not None:
         if not directory.is_dir():
             raise ValueError("ASSESSMENT_REFERENCE_DIR must be a directory")
+        ignition_pool = load_ignition_pool(directory / "ignition_idle", settings.sample_rate)
+        if ignition_pool:
+            related["ignition_idle"] = ignition_pool
         for target in TARGET_LABELS:
+            if target in related:
+                continue
             path = directory / f"{target}.json"
             if path.is_file():
                 references = load_references(path, settings.sample_rate)
                 if references.targetSystem != target:
                     raise ValueError(f"{path.name} does not match the target in the reference file")
-                related[target] = references
+                related[target] = (ReferenceSet(target, references),)
     if settings.assessment_reference_file is not None:
         references = load_references(settings.assessment_reference_file, settings.sample_rate)
-        related[references.targetSystem] = references
+        related[references.targetSystem] = (ReferenceSet(references.targetSystem, references),)
     return related
 
 
-def summarize_assessment(target, sample, references, settings):
+def known_text(value):
+    normalized = " ".join(value.split()).casefold() if value else ""
+    return normalized if normalized not in {"", "알 수 없음", "미확인"} else None
+
+
+def score_ignition_pair(recording, refs):
+    contexts = (refs.normalReference.recordingContext, refs.abnormalReference.recordingContext)
+    matched = []
+    different = []
+    for key, label in (("vehicleModel", "차종"), ("location", "녹음 위치"), ("engineWarm", "예열 상태"),
+                       ("electricalLoad", "전기 부하")):
+        values = [getattr(context, key) for context in (recording, *contexts)]
+        values = [known_text(value) if isinstance(value, str) else value for value in values]
+        if values[0] is None:
+            continue
+        if all(value == values[0] for value in values[1:]):
+            matched.append(label)
+        elif any(value is not None and value != values[0] for value in values[1:]):
+            different.append(label)
+
+    rpm_delta = None
+    if recording.rpm is not None and all(context.rpm is not None for context in contexts):
+        rpm_delta = max(abs(recording.rpm - context.rpm) for context in contexts)
+        (matched if rpm_delta <= 150 else different).append("RPM")
+    score = (len(matched), -len(different), -rpm_delta if rpm_delta is not None else float("-inf"))
+    reason = ["공회전 조건이 확인된 참고음입니다."]
+    if matched:
+        reason.append(f"비슷한 조건 · {', '.join(matched)}")
+    else:
+        reason.append("공회전 외에 일치한 조건은 확인되지 않았어요.")
+    if rpm_delta is not None:
+        reason.append(f"검사음과 두 참고음의 RPM 차이는 최대 {rpm_delta}rpm이에요.")
+    if different:
+        reason.append(f"차이가 있는 조건 · {', '.join(different)}")
+    return score, reason
+
+
+def select_reference_set(sample, reference_sets):
+    if not reference_sets:
+        return None, None
+    sample_context = sample.recordingContext
+    eligible = []
+    for item in reference_sets:
+        refs = item.references
+        states = {audio.recordingContext.operatingState for audio in (refs.normalReference, refs.abnormalReference, sample)}
+        if len(states - {None}) > 1 or (item.match_conditions and sample_context.operatingState != "IDLE"):
+            continue
+        if not item.match_conditions:
+            selection = {"setId": item.id, "reasons": ["이 항목에 등록된 기본 참고음 한 쌍이에요."]}
+            return refs, selection if refs.targetSystem == "ignition_idle" else None
+        score, reasons = score_ignition_pair(sample_context, refs)
+        eligible.append((score, item, reasons))
+    if not eligible:
+        return None, {"setId": None, "reasons": ["녹음의 작동 상황을 확인할 수 없거나 비교할 같은 작동 조건의 참고음이 없어요."]}
+
+    score, selected, reasons = max(eligible, key=lambda row: row[0])
+    if sum(candidate[0] == score for candidate in eligible) > 1:
+        reasons.append("조건이 같은 후보가 여러 개여서 세트 ID 순으로 선택했어요.")
+    return selected.references, {"setId": selected.id, "reasons": reasons}
+
+
+def summarize_assessment(target, sample, reference_sets, settings):
     mock = settings.assessment_mode == "mock"
     live = settings.assessment_mode == "nxtcloud"
     observations = [f"분석 대상 · {TARGET_LABELS[target]}"]
     limitations = []
+    reference_gaps = []
+    references, reference_selection = select_reference_set(sample, reference_sets)
     if mock:
         limitations.append("모의 판정은 연결 시험입니다. 관찰한 특징만으로 차량 상태를 판정할 수 없습니다.")
     request = None
-    if (mock or live) and references is None:
+    if (mock or live) and not reference_sets:
         limitations.append("이 항목에 등록된 정상·이상 참고음이 없어 검사음 특징만 표시했습니다.")
+    elif reference_sets and references is None:
+        limitations.extend(reference_selection["reasons"])
     elif references is not None:
         states = {audio.recordingContext.operatingState for audio in
                   (references.normalReference, references.abnormalReference, sample)}
@@ -198,6 +292,9 @@ def summarize_assessment(target, sample, references, settings):
                 limitations.append("일부 참고음의 시동·공회전 조건이 확인되지 않았습니다.")
             contexts = [audio.recordingContext for audio in
                         (references.normalReference, references.abnormalReference, sample)]
+            for field in ("operatingState", "location"):
+                if any(getattr(context, field) in (None, "", "알 수 없음") for context in contexts[:2]):
+                    reference_gaps.append(field)
             for field, label in (("vehicleModel", "차종"), ("location", "녹음 위치"), ("rpm", "RPM"),
                                  ("engineWarm", "예열 상태"), ("electricalLoad", "전기 부하")):
                 known = {getattr(context, field) for context in contexts} - {None}
@@ -262,6 +359,8 @@ def summarize_assessment(target, sample, references, settings):
         "targetSystem": target,
         "featureVersion": FEATURE_VERSIONS[target],
         "referenceComparisonPrepared": request is not None,
+        "referenceSelection": reference_selection,
+        "referenceDataGaps": reference_gaps,
         "observedFeatures": observations,
         "analysisLimitations": limitations,
     }
