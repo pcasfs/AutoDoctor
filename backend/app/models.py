@@ -48,6 +48,11 @@ class RecordingContext(SampleContext):
     location: str = Field(default="엔진룸 주변", max_length=100)
     operatingState: Literal["IDLE", "STARTUP"] | None = "IDLE"
     targetSystem: TargetSystem | None = None
+    # Personalization inputs. Not used for history matching.
+    symptom: str | None = Field(default=None, max_length=300)
+    driverLevel: Literal["beginner", "experienced"] = "beginner"
+    # Start a new baseline with this recording, e.g. after a repair or a change of phone position.
+    baselineReset: bool = False
 
     @model_validator(mode="after")
     def validate_target_state(self):
@@ -68,3 +73,14 @@ class Report(StrictModel):
     observedFeatures: list[str] = Field(max_length=10)
     analysisLimitations: list[str] = Field(min_length=1, max_length=10)
     recommendedChecks: list[str] = Field(max_length=10)
+    # Personalized fields. trafficLight is always set by backend rules, never by a model.
+    trafficLight: Literal["SHOP", "WATCH", "SAME", "BASELINE", "RERECORD"] | None = None
+    driverExplanation: str | None = Field(default=None, max_length=1000)
+    mechanicNote: str | None = Field(default=None, max_length=1000)
+    nextActions: list[str] = Field(default_factory=list, max_length=5)
+
+
+class TriageRequest(StrictModel):
+    symptom: str = Field(min_length=2, max_length=300)
+    vehicleModel: str | None = Field(default=None, max_length=100)
+    mileageKm: int | None = Field(default=None, ge=0, le=2_000_000)

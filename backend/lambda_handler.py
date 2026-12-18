@@ -15,7 +15,8 @@ from pydantic import ValidationError
 
 from app.analyses import AnalysisSubmissionError, submit_analysis
 from app.dynamo import DynamoDatabase
-from app.models import AnalysisRequest, UploadRequest
+from app.claude_ai import triage
+from app.models import AnalysisRequest, TriageRequest, UploadRequest
 from app.storage import Storage
 from app.uploads import issue_upload
 
@@ -66,7 +67,8 @@ def parse_body(event, request_model):
 
 def handler(event, _context):
     route = event.get("routeKey")
-    request_model = {"POST /uploads": UploadRequest, "POST /analyses": AnalysisRequest}.get(route)
+    request_model = {"POST /uploads": UploadRequest, "POST /analyses": AnalysisRequest,
+                     "POST /triage": TriageRequest}.get(route)
     if event.get("version") != "2.0" or (request_model is None and route != ANALYSIS_STATUS_ROUTE):
         return response(404, {"detail": "Not Found"})
 
@@ -88,6 +90,12 @@ def handler(event, _context):
     except ValueError:
         return response(422, {"detail": [{"loc": ["path", "analysisId"], "type": "uuid_parsing",
                                           "msg": "Input should be a valid UUID"}]})
+
+    if route == "POST /triage":
+        result, provider = triage(request.symptom, request.vehicleModel, request.mileageKm,
+                                  api_key=os.environ.get("ANTHROPIC_API_KEY", "").strip(),
+                                  model=os.environ.get("CLAUDE_MODEL"))
+        return response(200, {**result, "provider": provider})
 
     try:
         db, storage, settings = cloud_services()

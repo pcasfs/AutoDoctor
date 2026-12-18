@@ -4,6 +4,7 @@ import imageio_ffmpeg
 import librosa
 import numpy as np
 import soundfile as sf
+from scipy.ndimage import median_filter
 from scipy.signal import butter, find_peaks, sosfilt, spectrogram, welch
 
 
@@ -28,7 +29,8 @@ def extract_features(source, output, settings, *, include_high_frequency=False, 
     if not np.isfinite(y).all():
         raise ValueError("INVALID_AUDIO")
     rms = float(np.sqrt(np.mean(y ** 2)))
-    if rms < 1e-5:
+    # A muted or disconnected microphone still leaves a small constant offset, so judge silence without it.
+    if float(np.std(y)) < SILENCE_RMS:
         raise ValueError("AUDIO_SILENT")
     frequencies, power = welch(y, fs=sr, nperseg=min(4096, len(y)))
     mfcc = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=20)
@@ -41,6 +43,7 @@ def extract_features(source, output, settings, *, include_high_frequency=False, 
         "zeroCrossingRate": float(np.mean(librosa.feature.zero_crossing_rate(y))),
         "mfccMean": np.mean(mfcc, axis=1).tolist(),
         "mfccStd": np.std(mfcc, axis=1).tolist(), "clippingRatio": clipping,
+        "spectralProfile": spectral_profile(y, sr), "tonalPeaks": tonal_peaks(y, sr),
     }
     starter = starter_features(y, sr) if infer_situation or target == "starter_motor" else None
     high_frequency = None
@@ -77,6 +80,50 @@ def extract_features(source, output, settings, *, include_high_frequency=False, 
             bands.append({"bandHz": [lower, upper], "powerRatio": round(ratio, 5)})
         features["spectrum"] = {"bands": bands}
     return features
+
+
+SILENCE_RMS = 1e-4  # about -80 dBFS: nothing but the recorder's own noise
+PROFILE_BANDS = 48
+PROFILE_RANGE_HZ = (50.0, 8000.0)
+
+
+def spectral_profile(y, sample_rate):
+    """Sound level in each frequency band, kept with every analysis.
+
+    A later recording of the same car is compared with this profile band by band
+    (see baseline.py), so it stores the typical level and the level of the loudest moments.
+    """
+    low, high = PROFILE_RANGE_HZ[0], min(PROFILE_RANGE_HZ[1], sample_rate / 2)
+    mel = librosa.feature.melspectrogram(y=y, sr=sample_rate, n_fft=1024, hop_length=512,
+                                         n_mels=PROFILE_BANDS, fmin=low, fmax=high, power=2.0)
+
+    def decibels(power):
+        return np.round(10 * np.log10(np.maximum(power, 1e-12)), 2).tolist()
+
+    return {"bands": PROFILE_BANDS, "rangeHz": [low, high],
+            "meanDb": decibels(mel.mean(axis=1)), "p95Db": decibels(np.percentile(mel, 95, axis=1))}
+
+
+TONE_RANGE_HZ = (300.0, 7500.0)  # below this, engine firing harmonics move with RPM
+TONE_WINDOW_HZ = 300.0
+TONE_MIN_DB = 4.0
+TONE_LIMIT = 40
+
+
+def tonal_peaks(y, sample_rate):
+    """Steady tones (a whine or whistle) that stand out from the surrounding spectrum, strongest first.
+
+    A band profile hides a narrow tone inside the band's total level, so tones are kept separately.
+    """
+    frequencies, power = welch(y, fs=sample_rate, nperseg=min(2048, len(y)))
+    level = 10 * np.log10(np.maximum(power, 1e-14))
+    width = int(TONE_WINDOW_HZ / (frequencies[1] - frequencies[0])) | 1
+    prominence = level - median_filter(level, size=width, mode="nearest")
+    peaks, _ = find_peaks(prominence, height=TONE_MIN_DB)
+    high = min(TONE_RANGE_HZ[1], sample_rate / 2)
+    peaks = sorted((i for i in peaks if TONE_RANGE_HZ[0] <= frequencies[i] <= high), key=lambda i: -prominence[i])
+    return [{"frequencyHz": round(float(frequencies[i]), 1), "prominenceDb": round(float(prominence[i]), 1)}
+            for i in peaks[:TONE_LIMIT]]
 
 
 def high_frequency_events(y, sample_rate):

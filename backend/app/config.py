@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
     data_dir: Path = Path("data")
     storage_mode: Literal["local", "s3"] = "local"
-    report_mode: Literal["local", "bedrock", "nxtcloud"] = "local"
+    report_mode: Literal["local", "bedrock", "nxtcloud", "claude"] = "local"
     assessment_mode: Literal["off", "mock", "nxtcloud"] = "off"
     assessment_reference_file: Path | None = None
     assessment_reference_dir: Path | None = None
@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     s3_bucket: str = ""
     bedrock_model_id: str = ""
     llm_api_key: SecretStr = SecretStr("")
+    anthropic_api_key: SecretStr = SecretStr("")
+    claude_model: str = "claude-opus-5-5"
     api_key: str = ""
     cors_origins: list[str] = ["http://localhost:3000", "http://localhost:5173"]
     max_upload_bytes: int = Field(20 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
@@ -38,6 +40,8 @@ class Settings(BaseSettings):
             raise ValueError("BEDROCK_MODEL_ID is required")
         if "nxtcloud" in (self.report_mode, self.assessment_mode) and not self.llm_api_key.get_secret_value().strip():
             raise ValueError("LLM_API_KEY is required for Nextcloud model calls")
+        if self.report_mode == "claude" and not self.anthropic_api_key.get_secret_value().strip():
+            raise ValueError("ANTHROPIC_API_KEY is required for REPORT_MODE=claude")
         if self.database_mode == "dynamodb" and self.storage_mode != "s3":
             raise ValueError("DynamoDB mode requires S3 for detailed reports")
         authenticated = (self.storage_mode == "s3" or self.report_mode != "local"

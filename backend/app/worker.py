@@ -6,6 +6,7 @@ from threading import Event, Thread
 
 from .assessment import assessment_reference_sets, comparison_audio, summarize_assessment
 from .audio import extract_features
+from .baseline import baseline_comparison, recording_state
 from .models import SampleContext, TARGET_STATES
 from .report import generate_report
 from .comparison import compare_history, PREPROCESSING_VERSION
@@ -62,9 +63,13 @@ class Worker:
                 inference = features.pop("situationInference", None)
                 if inference is not None:
                     target = inference["targetSystem"]
+                    if inference["operatingState"]:
+                        # Kept with the features so later recordings can find this one as their baseline.
+                        features["inferredOperatingState"] = inference["operatingState"]
                 processed_key = self.storage.save_wav(job["vehicle_id"], aid, wav)
             history = self.db.history(job["vehicle_id"], self.settings.history_candidates, 0, before=job["created_at"])
             comparison = compare_history(features, context, history, self.settings.history_references)
+            comparison["baseline"] = baseline_comparison(features, context, history)
             assessment = {"status": "INSUFFICIENT_DATA", "modelVersion": None, "anomalyScore": None}
             if target is not None:
                 sample_context = SampleContext.model_validate({key: context[key] for key in SampleContext.model_fields if key in context})
@@ -75,6 +80,7 @@ class Worker:
                 if inference is not None:
                     assessment["analysisLimitations"].insert(0, "시동·공회전 구분은 녹음에서 추정한 조건이에요.")
             report, provider, warning = generate_report(features, self.settings, comparison, assessment,
+                                                        {**context, "operatingState": recording_state(context, features)},
                                                         operating_state=context.get("operatingState"))
             if target is not None:
                 observations = assessment["observedFeatures"]

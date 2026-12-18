@@ -5,7 +5,7 @@
   <meta name="description" content="자동차 소리를 업로드하고 음향 특징 보고서를 확인합니다.">
   <title>자동차 소리 분석</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css?v=auto-situation-1">
+  <link rel="stylesheet" href="style.css?v=personal-1">
 </head>
 <body>
   <main>
@@ -21,6 +21,26 @@
       <button id="sign-out" class="text-button" type="button" hidden>시연 종료</button>
       <ol class="steps"><li class="active" data-step="0">파일 업로드</li><li data-step="1">분석 중</li><li data-step="2">결과 확인</li></ol>
       <div id="upload-panel">
+        <div class="triage" id="triage-panel">
+          <h3>AI 문진 <span class="settings-note">증상을 적으면 의심 부품과 녹음 방법을 알려 드려요</span></h3>
+          <textarea id="symptom" rows="2" maxlength="300" placeholder="예: 아침에 시동 걸 때 끼익 소리가 나고, 에어컨을 켜면 더 커져요"></textarea>
+          <div class="settings-row">
+            <label>주행거리 km (선택)<input id="mileage" type="number" min="0" max="2000000" step="1" inputmode="numeric"></label>
+            <label>설명 수준<select id="driver-level"><option value="beginner">쉽게 (초보 운전자)</option><option value="experienced">수치 위주 (익숙한 운전자)</option></select></label>
+          </div>
+          <button id="triage-run" class="secondary" type="button">의심 부품 찾기</button>
+          <div id="triage-result" hidden>
+            <p class="triage-provider" id="triage-provider"></p>
+            <p id="triage-scope" class="triage-scope" hidden><strong>이 서비스로는 확인하기 어려운 증상이에요</strong><span id="triage-scope-note"></span></p>
+            <ol id="triage-suspects"></ol>
+            <p><strong>추가 질문</strong> <span id="triage-question"></span></p>
+            <div id="triage-recording">
+              <p><strong>이렇게 녹음하세요</strong></p>
+              <ol id="triage-guide"></ol>
+              <p class="settings-note">분석 대상과 녹음 조건을 아래에 자동으로 채웠어요. 필요하면 바꿀 수 있어요.</p>
+            </div>
+          </div>
+        </div>
         <input type="file" id="file" accept=".wav,.mp3,.m4a,.mp4,audio/wav,audio/mpeg,audio/mp4,audio/x-m4a,video/mp4" hidden>
         <button id="drop" class="drop" type="button"><strong>녹음이나 영상을 여기에 놓으세요</strong><span>또는 클릭해서 파일을 선택하세요</span><span class="formats">WAV · MP3 · M4A · MP4 / 최대 20MiB</span></button>
         <div id="selected" hidden><div class="file-row"><div><strong id="filename"></strong><span id="filesize"></span></div><button type="button" id="change" class="text-button">바꾸기</button></div><audio id="player" controls preload="metadata"></audio></div>
@@ -56,6 +76,8 @@
             <label>엔진 예열 상태<select id="engine-warm"><option value="">알 수 없음</option><option value="true">예열됨</option><option value="false">예열 전</option></select></label>
             <label>RPM (선택)<input id="rpm" type="number" min="0" max="20000" step="1" inputmode="numeric"></label>
           </div>
+          <label class="check"><input id="baseline-reset" type="checkbox"><span>이 녹음을 새 기준음으로 저장 <span class="settings-note">정비를 받았거나 녹음 위치를 바꿨을 때만 켜세요</span></span></label>
+          <p class="settings-note">같은 차량 ID로 공회전 소리를 5초 이상 녹음하면 첫 녹음이 내 차의 기준음이 되고, 다음 녹음부터 달라진 점을 알려 드려요. 예열 상태와 RPM을 함께 넣으면 더 정확해요.</p>
           <div id="electrical-load-field" hidden><label>전기 부하<select id="electrical-load"><option value="">알 수 없음</option><option value="true">켜짐</option><option value="false">꺼짐</option></select></label></div>
           </div>
         </details>
@@ -71,10 +93,15 @@
         </header>
         <div class="report-body">
           <section class="report-overview" aria-labelledby="result-title">
+            <p id="traffic-light" class="light" hidden></p>
             <p class="result-label" id="result-scope" hidden></p>
             <h3 id="result-title" class="result-title"></h3>
             <p id="result-summary" class="result-desc"></p>
             <p class="notice" id="result-notice" hidden></p>
+          </section>
+          <section class="report-block" id="driver-panel" aria-labelledby="driver-title" hidden>
+            <h3 id="driver-title">내 수준에 맞춘 설명</h3>
+            <p id="driver-explanation" class="result-desc"></p>
           </section>
           <section class="report-block" id="recording-inference" hidden>
             <h3 id="recording-inference-title"></h3>
@@ -89,6 +116,19 @@
               </select>
               <button id="confirm-recording" class="text-button" type="button" disabled>이 상황으로 다시 분석</button>
             </div>
+          </section>
+          <section class="report-block" id="baseline-panel" aria-labelledby="baseline-title" hidden>
+              <h3 id="baseline-title">내 차 기준음과 비교</h3>
+              <p id="baseline-status" class="baseline-status"></p>
+              <p id="baseline-summary" class="baseline-summary"></p>
+              <ul id="baseline-findings"></ul>
+              <figure id="baseline-figure" class="viz" hidden>
+                <figcaption>주파수 대역별 소리 크기 변화 <span class="viz-unit">기준음 대비 dB</span>
+                  <span class="viz-key"><i class="key-up"></i>커진 대역<i class="key-down"></i>줄어든 대역<i class="key-flat"></i>평소 범위</span></figcaption>
+                <div class="viz-plot"><svg id="baseline-chart" role="img" tabindex="0" aria-describedby="baseline-summary"></svg><div id="baseline-tip" class="viz-tip" hidden><strong></strong><span></span></div></div>
+                <details><summary>표로 보기</summary><div class="viz-table"><table id="baseline-table"><thead><tr><th scope="col">주파수 대역</th><th scope="col">기준음 대비 변화</th></tr></thead><tbody></tbody></table></div></details>
+              </figure>
+              <p id="baseline-meta" class="settings-note"></p>
           </section>
           <div class="report-actions">
             <section class="report-block" id="inspection-focus" hidden>
@@ -139,6 +179,6 @@
   <script src="appearance.js"></script>
   <script src="deployment-config.js"></script>
   <script src="auth.js"></script>
-  <script src="app.js?v=auto-situation-1"></script>
+  <script src="app.js?v=personal-1"></script>
 </body>
 </html>
