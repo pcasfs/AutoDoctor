@@ -9,7 +9,7 @@ from decimal import Decimal
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import boto3
-from boto3.dynamodb.conditions import Key
+from boto3.dynamodb.conditions import Attr, Key
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
@@ -129,6 +129,7 @@ class DynamoDatabase:
                                    if k in features},
                 "preprocessingVersion": result["preprocessingVersion"], "pipelineVersion": result["pipelineVersion"],
                 "reportProvider": result["reportProvider"],
+                "baselineEligible": result["comparison"].get("baseline", {}).get("status") == "CONFIRMATION_REQUIRED",
                 "referenceAnalysisIds": [r["analysisId"] for r in result["comparison"]["references"]]}
             # Attribute names are aliased, including names that DynamoDB reserves.
             names = {}
@@ -154,13 +155,35 @@ class DynamoDatabase:
                       "reportKey": item["reportKey"], "reportProvider": item["reportProvider"]}
             if detail:
                 result = self.storage.load_report(item["reportKey"])
-        return {"analysisId": item["analysisId"], "vehicleId": item["vehicleId"], "uploadId": item["uploadId"],
+        return {"baselineConfirmedAt": item.get("baselineConfirmedAt"), "analysisId": item["analysisId"], "vehicleId": item["vehicleId"], "uploadId": item["uploadId"],
                 "recordingContext": item["recordingContext"], "status": item["processingStatus"], "result": result,
                 "errorCode": item.get("errorCode"), "createdAt": item["createdAt"], "updatedAt": item["updatedAt"]}
 
     def analysis(self, aid):
         item = self.table().get_item(Key={"analysisId": aid}, ConsistentRead=True).get("Item")
         return self.public(item, detail=True) if item else None
+
+    def confirm_baseline(self, aid):
+        try:
+            self.table().update_item(Key={"analysisId": aid},
+                UpdateExpression="SET baselineConfirmedAt=:now",
+                ConditionExpression="processingStatus=:completed AND baselineEligible=:eligible AND attribute_not_exists(baselineConfirmedAt)",
+                ExpressionAttributeValues={":now": now(), ":completed": "COMPLETED", ":eligible": True})
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
+
+    def baselines(self, vehicle_id, before):
+        kwargs = {"IndexName": "vehicle-history-index", "ScanIndexForward": False,
+                  "KeyConditionExpression": Key("vehicleId").eq(vehicle_id) & Key("createdAtId").lt(before),
+                  "FilterExpression": Attr("baselineConfirmedAt").exists()}
+        items = []
+        while True:
+            response = self.table().query(**kwargs)
+            items.extend(response["Items"])
+            if not response.get("LastEvaluatedKey"):
+                return [self.public(item) for item in items]
+            kwargs["ExclusiveStartKey"] = response["LastEvaluatedKey"]
 
     def history(self, vehicle_id, limit, offset, before=None):
         condition = Key("vehicleId").eq(vehicle_id)

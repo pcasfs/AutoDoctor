@@ -52,20 +52,20 @@ QUIET_RMS = 1e-3  # about -60 dBFS: the engine is barely above the microphone's 
 LIGHT_REASONS = {
     "CLIPPED": ("RERECORD", "소리가 너무 크게 녹음돼 찌그러졌어요. 휴대폰을 조금 더 멀리 두고 다시 녹음해 주세요."),
     "TOO_QUIET": ("RERECORD", "소리가 너무 작게 녹음됐어요. 휴대폰을 엔진 쪽으로 더 가까이 두고 다시 녹음해 주세요."),
-    "TOO_SHORT": ("RERECORD", "녹음이 너무 짧아요. 공회전 소리를 10초 이상 녹음해 주세요."),
+    "TOO_SHORT": ("RERECORD", "내 차 기준음과 비교하려면 같은 조건에서 공회전 소리를 5초 이상 녹음해 주세요."),
     "SITUATION_UNKNOWN": ("RERECORD", "소리가 난 상황을 알 수 없어 평소 소리와 비교하지 못했어요. 시동을 걸 때인지, 차가 멈춰 있을 때인지 골라서 다시 분석해 주세요."),
-    "NO_BASIS": ("RERECORD", "이 녹음만으로는 판단할 근거가 부족해요. 공회전 상태로 10초 이상 녹음하면 내 차 기준음으로 저장해 다음부터 비교해 드려요."),
+    "NO_BASIS": ("RERECORD", "이 녹음만으로는 판단할 근거가 부족해요. 같은 조건에서 공회전 소리를 다시 녹음해 확인해 주세요."),
     "ABNORMAL_REFERENCE": ("SHOP", "이번 주 안에 정비소에서 이 리포트를 보여 주고 점검받으세요."),
     "CHANGE_REPEATED": ("SHOP", "두 번 연속으로 평소와 다른 소리가 확인됐어요. 이번 주 안에 정비소에서 이 리포트를 보여 주고 점검받으세요."),
     "CHANGE_CLEAR": ("WATCH", "평소 녹음과 뚜렷하게 달라요. 같은 위치·같은 조건으로 한 번 더 녹음해 주세요. 또 같은 결과가 나오면 정비소 점검을 권해요."),
     "CHANGE_POSSIBLE": ("WATCH", "평소 녹음과 조금 달라요. 같은 위치·같은 조건으로 한 번 더 녹음해 확인해 주세요."),
-    "REDUCED": ("WATCH", "기준음에 있던 소리가 줄었어요. 정비를 받았거나 녹음 위치를 바꿨다면 '새 기준음으로 저장'을 켜고 다시 녹음해 주세요."),
+    "REDUCED": ("WATCH", "기준음에 있던 소리가 줄었어요. 정비를 받았거나 녹음 위치를 바꿨다면 '새 기준음으로 등록 요청'을 켜고 다시 녹음해 주세요."),
     "NORMAL_REFERENCE": ("WATCH", "당장 급하지는 않아요. 같은 조건으로 1~2주 뒤 다시 녹음해 비교하세요."),
     "SAME_AS_BASELINE": ("SAME", "평소 녹음과 비슷해요. 2~4주 뒤 같은 조건으로 다시 녹음해 비교하세요."),
     "BASELINE_SAVED": ("BASELINE", "이 녹음을 내 차의 기준음으로 저장했어요. 다음에 같은 조건으로 녹음하면 달라진 점을 알려 드려요."),
 }
 CONDITIONS_HINT = "엔진 예열 여부와 RPM을 함께 입력하면 같은 조건끼리 더 정확하게 비교할 수 있어요."
-BASELINE_ALSO_SAVED = "이 녹음은 내 차의 기준음으로도 저장했어요."
+BASELINE_CONFIRM = "평소와 같은 소리였다면 결과 화면에서 기준음으로 저장을 눌러 주세요."
 LLM_HIDDEN_FEATURES = ("spectralProfile", "tonalPeaks")  # long number lists that only the comparison code reads
 
 
@@ -100,11 +100,11 @@ def light_actions(reason, baseline, context):
     """The driver's next steps that follow from the light itself."""
     baseline = baseline or {}
     actions = [LIGHT_REASONS[reason][1]]
-    saved = baseline.get("status") in ("NO_BASELINE", "BASELINE_RESET")
-    if reason in ("NORMAL_REFERENCE", "ABNORMAL_REFERENCE") and saved:
-        actions.append(BASELINE_ALSO_SAVED)
+    pending = baseline.get("status") == "CONFIRMATION_REQUIRED"
+    if pending:
+        actions.insert(0, BASELINE_CONFIRM)
     unrecorded = context.get("engineWarm") is None or context.get("rpm") is None
-    if (saved and unrecorded and reason not in ("CLIPPED", "TOO_QUIET")) or (
+    if (pending and unrecorded and reason not in ("CLIPPED", "TOO_QUIET")) or (
             baseline.get("status") == "COMPARED" and not baseline.get("conditionsConfirmed")):
         actions.append(CONDITIONS_HINT)
     return actions
@@ -174,6 +174,10 @@ def generate_report(features, settings, comparison=None, assessment=None, contex
         if reference_assessment is None:
             fallback.summary = f"내 차의 기준음과 비교했어요. {baseline['summary']}"
         fallback.analysisLimitations.append("기준음과의 차이는 녹음 위치·주변 소음으로도 생길 수 있어 고장 판정이 아닙니다.")
+    elif baseline.get("status") == "CONFIRMATION_REQUIRED":
+        fallback.summary += " 평소 소리였다면 확인 후 내 차 기준음으로 등록할 수 있어요."
+    elif baseline.get("status") == "REGISTRATION_HELD":
+        fallback.summary += " 이번 녹음의 내 차 기준음 등록은 보류했어요."
     elif reason == "BASELINE_SAVED":
         fallback.summary = "이 녹음을 내 차의 기준음으로 저장했어요. 다음 녹음부터 달라진 점을 비교해 드려요."
     llm_features = {key: value for key, value in features.items() if key not in LLM_HIDDEN_FEATURES}

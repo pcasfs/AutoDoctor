@@ -167,17 +167,18 @@ class ReferenceSet:
     match_conditions: bool = False
 
 
-def load_ignition_pool(directory, sample_rate):
+def load_reference_pool(directory, target, sample_rate):
     sets = []
     for path in sorted(directory.glob("*.json")):
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", path.stem):
             raise ValueError(f"{path.name}: invalid reference set ID")
         refs = load_references(path, sample_rate)
-        if refs.targetSystem != "ignition_idle" or any(
-            audio.recordingContext.operatingState != "IDLE"
-            for audio in (refs.normalReference, refs.abnormalReference)
-        ):
-            raise ValueError(f"{path.name}: ignition reference pairs require two confirmed idle recordings")
+        if refs.targetSystem != target:
+            raise ValueError(f"{path.name}: reference target does not match the {target} directory")
+        normal_state = refs.normalReference.recordingContext.operatingState
+        abnormal_state = refs.abnormalReference.recordingContext.operatingState
+        if normal_state != abnormal_state or normal_state not in TARGET_STATES[target]:
+            raise ValueError(f"{path.name}: reference pair requires two recordings with the same confirmed operating state")
         sets.append(ReferenceSet(path.stem, refs, match_conditions=True))
     return tuple(sets)
 
@@ -188,11 +189,10 @@ def assessment_reference_sets(settings):
     if directory is not None:
         if not directory.is_dir():
             raise ValueError("ASSESSMENT_REFERENCE_DIR must be a directory")
-        ignition_pool = load_ignition_pool(directory / "ignition_idle", settings.sample_rate)
-        if ignition_pool:
-            related["ignition_idle"] = ignition_pool
         for target in TARGET_LABELS:
-            if target in related:
+            pool = load_reference_pool(directory / target, target, settings.sample_rate)
+            if pool:
+                related[target] = pool
                 continue
             path = directory / f"{target}.json"
             if path.is_file():
@@ -211,7 +211,7 @@ def known_text(value):
     return normalized if normalized not in {"", "알 수 없음", "미확인"} else None
 
 
-def score_ignition_pair(recording, refs):
+def score_reference_pair(recording, refs):
     contexts = (refs.normalReference.recordingContext, refs.abnormalReference.recordingContext)
     matched = []
     different = []
@@ -231,11 +231,12 @@ def score_ignition_pair(recording, refs):
         rpm_delta = max(abs(recording.rpm - context.rpm) for context in contexts)
         (matched if rpm_delta <= 150 else different).append("RPM")
     score = (len(matched), -len(different), -rpm_delta if rpm_delta is not None else float("-inf"))
-    reason = ["공회전 조건이 확인된 참고음입니다."]
+    state_label = {"IDLE": "공회전", "STARTUP": "시동"}[recording.operatingState]
+    reason = [f"{state_label} 조건이 확인된 참고음입니다."]
     if matched:
         reason.append(f"비슷한 조건 · {', '.join(matched)}")
     else:
-        reason.append("공회전 외에 일치한 조건은 확인되지 않았어요.")
+        reason.append(f"{state_label} 외에 일치한 조건은 확인되지 않았어요.")
     if rpm_delta is not None:
         reason.append(f"검사음과 두 참고음의 RPM 차이는 최대 {rpm_delta}rpm이에요.")
     if different:
@@ -251,12 +252,12 @@ def select_reference_set(sample, reference_sets):
     for item in reference_sets:
         refs = item.references
         states = {audio.recordingContext.operatingState for audio in (refs.normalReference, refs.abnormalReference, sample)}
-        if len(states - {None}) > 1 or (item.match_conditions and sample_context.operatingState != "IDLE"):
+        if len(states - {None}) > 1 or (item.match_conditions and sample_context.operatingState is None):
             continue
         if not item.match_conditions:
             selection = {"setId": item.id, "reasons": ["이 항목에 등록된 기본 참고음 한 쌍이에요."]}
-            return refs, selection if refs.targetSystem == "ignition_idle" else None
-        score, reasons = score_ignition_pair(sample_context, refs)
+            return refs, selection
+        score, reasons = score_reference_pair(sample_context, refs)
         eligible.append((score, item, reasons))
     if not eligible:
         return None, {"setId": None, "reasons": ["녹음의 작동 상황을 확인할 수 없거나 비교할 같은 작동 조건의 참고음이 없어요."]}

@@ -11,7 +11,8 @@ import pytest
 import soundfile as sf
 from fastapi.testclient import TestClient
 
-from app.assessment import AssessmentReferences, FEATURE_VERSIONS, SampleContext, comparison_audio
+from app.assessment import (AssessmentReferences, FEATURE_VERSIONS, SampleContext,
+                            assessment_reference_sets, comparison_audio, select_reference_set)
 from app.audio import extract_features
 from app.config import Settings
 from app.main import create_app
@@ -185,15 +186,16 @@ def test_starter_requires_startup_recording(client):
     assert response.status_code == 422
 
 
-@pytest.mark.parametrize("target,state,gpt_reply", [
-    ("drive_belt_system", "IDLE", "NORMAL_SUSPECTED"),
-    ("starter_motor", "STARTUP", "ABNORMAL_SUSPECTED"),
-    ("timing_chain", "STARTUP", "INSUFFICIENT_DATA"),
-    ("ignition_idle", "IDLE", "ABNORMAL_SUSPECTED"),
-    ("alternator", "IDLE", "NORMAL_SUSPECTED"),
-    ("alternator", "IDLE", None),
+@pytest.mark.parametrize("target,state,gpt_reply,use_pool", [
+    ("drive_belt_system", "IDLE", "NORMAL_SUSPECTED", True),
+    ("starter_motor", "STARTUP", "ABNORMAL_SUSPECTED", True),
+    ("timing_chain", "STARTUP", "INSUFFICIENT_DATA", True),
+    ("timing_chain", "IDLE", "NORMAL_SUSPECTED", True),
+    ("ignition_idle", "IDLE", "ABNORMAL_SUSPECTED", True),
+    ("alternator", "IDLE", "NORMAL_SUSPECTED", True),
+    ("alternator", "IDLE", None, False),
 ])
-def test_model_assessment_and_haiku_handoff(tmp_path, monkeypatch, target, state, gpt_reply):
+def test_model_assessment_and_haiku_handoff(tmp_path, monkeypatch, target, state, gpt_reply, use_pool):
     calls = []
 
     def chat(settings, payload, *, model, **kwargs):
@@ -203,9 +205,10 @@ def test_model_assessment_and_haiku_handoff(tmp_path, monkeypatch, target, state
             assert body["targetSystem"] == target
             assert set(body) == {"targetSystem", "featureVersion", "preprocessingVersion",
                                  "normalReference", "abnormalReference", "test"}
-            if target == "ignition_idle":
-                assert body["normalReference"]["recordingContext"]["rpm"] == 800
-                assert body["abnormalReference"]["recordingContext"]["rpm"] == 800
+            for role in ("normalReference", "abnormalReference"):
+                assert body[role]["recordingContext"]["operatingState"] == state
+                if use_pool:
+                    assert body[role]["recordingContext"]["rpm"] == 800
             if gpt_reply is None:
                 return '{"status": "invalid"}'
             return json.dumps({"status": gpt_reply, "reason": "비교 근거", "limitation": "녹음 조건 한계"})
@@ -233,15 +236,28 @@ def test_model_assessment_and_haiku_handoff(tmp_path, monkeypatch, target, state
                                 normalReference=sample, abnormalReference=sample)
     (reference_dir / f"{target}.json").write_text(refs.model_dump_json(), encoding="utf-8")
     context = {"targetSystem": target, "operatingState": state}
-    if target == "ignition_idle":
+    if use_pool:
         pool = reference_dir / target
         pool.mkdir()
-        for set_id, rpm in (("IDLE-01", 1400), ("IDLE-02", 800)):
-            candidate = comparison_audio(features, SampleContext(operatingState=state, rpm=rpm))
+        candidates = [("SET-01", state, 1400), ("SET-02", state, 800)]
+        if target == "timing_chain":
+            other_state = "STARTUP" if state == "IDLE" else "IDLE"
+            candidates.append(("SET-00", other_state, 820))
+        for set_id, operating_state, rpm in candidates:
+            candidate = comparison_audio(features, SampleContext(operatingState=operating_state, rpm=rpm))
             pair = AssessmentReferences(targetSystem=target, featureVersion=FEATURE_VERSIONS[target],
                                         normalReference=candidate, abnormalReference=candidate)
             (pool / f"{set_id}.json").write_text(pair.model_dump_json(), encoding="utf-8")
         context["rpm"] = 820
+        if target == "timing_chain":
+            sets = assessment_reference_sets(settings)[target]
+            assert select_reference_set(sample, sets[:1])[0] is None
+
+            (pool / "mixed-states.json").write_text(pair.model_copy(
+                update={"normalReference": sample}).model_dump_json(), encoding="utf-8")
+            with pytest.raises(ValueError, match="same confirmed operating state"):
+                assessment_reference_sets(settings)
+            (pool / "mixed-states.json").unlink()
 
     with TestClient(create_app(settings), headers={"X-API-Key": "backend-key"}) as client:
         uid = upload(client, audio)
@@ -251,13 +267,18 @@ def test_model_assessment_and_haiku_handoff(tmp_path, monkeypatch, target, state
         assert completed["status"] == "COMPLETED", completed
     result = completed["result"]
     assert calls == ["bedrock-gpt-6.1-sol", "bedrock-haiku"]
+    assert result["features"]["durationSeconds"] == 2.0
+    if state == "IDLE":
+        assert result["comparison"]["baseline"]["status"] == "RECORDING_TOO_SHORT"
     assert result["reportProvider"] == "NXTCLOUD_HAIKU"
     assert result["assessment"]["status"] == (gpt_reply or "INSUFFICIENT_DATA")
     assert result["assessment"]["provider"] == ("NXTCLOUD_GPT" if gpt_reply else "LOCAL_FALLBACK")
-    if target == "ignition_idle":
-        selection = result["assessment"]["referenceSelection"]
-        assert selection["setId"] == "IDLE-02"
+    selection = result["assessment"]["referenceSelection"]
+    if use_pool:
+        assert selection["setId"] == "SET-02"
         assert any("20rpm" in reason for reason in selection["reasons"])
+    else:
+        assert selection["setId"] == target
     assert result["warnings"] == ([] if gpt_reply else ["ASSESSMENT_GENERATION_FAILED"])
 
 

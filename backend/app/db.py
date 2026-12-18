@@ -95,15 +95,30 @@ class Database:
 
     @staticmethod
     def public(row):
-        return {"analysisId": row["id"], "vehicleId": row["vehicle_id"],
+        result = json.loads(row["result"]) if row["result"] else None
+        return {"baselineConfirmedAt": (result or {}).get("baselineConfirmedAt"), "analysisId": row["id"], "vehicleId": row["vehicle_id"],
                 "uploadId": row["upload_id"], "recordingContext": json.loads(row["context"]),
-                "status": row["status"], "result": json.loads(row["result"]) if row["result"] else None,
+                "status": row["status"], "result": result,
                 "errorCode": row["error"], "createdAt": row["created_at"], "updatedAt": row["updated_at"]}
 
     def analysis(self, aid):
         with self.connect() as c:
             row = c.execute("SELECT * FROM analyses WHERE id=?", (aid,)).fetchone()
         return self.public(row) if row else None
+
+    def confirm_baseline(self, aid):
+        with self.connect() as c:
+            c.execute("""UPDATE analyses SET result=json_set(result, '$.baselineConfirmedAt', ?)
+                         WHERE id=? AND status='COMPLETED'
+                         AND json_extract(result, '$.comparison.baseline.status')='CONFIRMATION_REQUIRED'
+                         AND json_extract(result, '$.baselineConfirmedAt') IS NULL""", (now(), aid))
+
+    def baselines(self, vehicle_id, before):
+        with self.connect() as c:
+            rows = c.execute("""SELECT * FROM analyses WHERE vehicle_id=? AND created_at < ?
+                                AND json_extract(result, '$.baselineConfirmedAt') IS NOT NULL
+                                ORDER BY created_at DESC, id DESC""", (vehicle_id, before)).fetchall()
+        return [self.public(row) for row in rows]
 
     def history(self, vehicle_id, limit, offset, before=None):
         with self.connect() as c:

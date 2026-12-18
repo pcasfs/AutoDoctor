@@ -5,7 +5,7 @@
   <meta name="description" content="자동차 소리를 업로드하고 음향 특징 보고서를 확인합니다.">
   <title>자동차 소리 분석</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css?v=personal-1">
+  <link rel="stylesheet" href="style.css?v=baseline-confirm-1">
 </head>
 <body>
   <main>
@@ -42,7 +42,7 @@
           </div>
         </div>
         <input type="file" id="file" accept=".wav,.mp3,.m4a,.mp4,audio/wav,audio/mpeg,audio/mp4,audio/x-m4a,video/mp4" hidden>
-        <button id="drop" class="drop" type="button"><strong>녹음이나 영상을 여기에 놓으세요</strong><span>또는 클릭해서 파일을 선택하세요</span><span class="formats">WAV · MP3 · M4A · MP4 / 최대 20MiB</span></button>
+        <button id="drop" class="drop" type="button"><strong>녹음이나 영상을 여기에 놓으세요</strong><span>또는 클릭해서 파일을 선택하세요</span><span class="formats">WAV · MP3 · M4A · MP4 / 1초 이상 / 최대 20MiB</span></button>
         <div id="selected" hidden><div class="file-row"><div><strong id="filename"></strong><span id="filesize"></span></div><button type="button" id="change" class="text-button">바꾸기</button></div><audio id="player" controls preload="metadata"></audio></div>
         <p id="preview-note" class="settings-note" role="status" hidden></p>
         <div class="settings situation-settings">
@@ -76,8 +76,8 @@
             <label>엔진 예열 상태<select id="engine-warm"><option value="">알 수 없음</option><option value="true">예열됨</option><option value="false">예열 전</option></select></label>
             <label>RPM (선택)<input id="rpm" type="number" min="0" max="20000" step="1" inputmode="numeric"></label>
           </div>
-          <label class="check"><input id="baseline-reset" type="checkbox"><span>이 녹음을 새 기준음으로 저장 <span class="settings-note">정비를 받았거나 녹음 위치를 바꿨을 때만 켜세요</span></span></label>
-          <p class="settings-note">같은 차량 ID로 공회전 소리를 5초 이상 녹음하면 첫 녹음이 내 차의 기준음이 되고, 다음 녹음부터 달라진 점을 알려 드려요. 예열 상태와 RPM을 함께 넣으면 더 정확해요.</p>
+          <label class="check"><input id="baseline-reset" type="checkbox"><span>이 녹음을 새 기준음으로 등록 요청 <span class="settings-note">정비를 받았거나 녹음 위치를 바꿨을 때만 켜세요</span></span></label>
+          <p class="settings-note">공회전 소리를 5초 이상 녹음하고, GPT 판정이 정상 의심이면 확인 후 기준음으로 저장할 수 있어요. 예열 상태와 RPM을 함께 기록해 주세요.</p>
           <div id="electrical-load-field" hidden><label>전기 부하<select id="electrical-load"><option value="">알 수 없음</option><option value="true">켜짐</option><option value="false">꺼짐</option></select></label></div>
           </div>
         </details>
@@ -121,6 +121,8 @@
               <h3 id="baseline-title">내 차 기준음과 비교</h3>
               <p id="baseline-status" class="baseline-status"></p>
               <p id="baseline-summary" class="baseline-summary"></p>
+              <button id="baseline-confirm" class="secondary" type="button" hidden>평소 소리와 같아요 · 기준음으로 저장</button>
+              <p id="baseline-confirm-error" role="alert" hidden></p>
               <ul id="baseline-findings"></ul>
               <figure id="baseline-figure" class="viz" hidden>
                 <figcaption>주파수 대역별 소리 크기 변화 <span class="viz-unit">기준음 대비 dB</span>
@@ -179,6 +181,6 @@
   <script src="appearance.js"></script>
   <script src="deployment-config.js"></script>
   <script src="auth.js"></script>
-  <script src="app.js?v=personal-1"></script>
+  <script src="app.js?v=recording-length-1"></script>
 </body>
 </html>

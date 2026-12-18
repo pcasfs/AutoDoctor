@@ -99,20 +99,30 @@ $env:API_KEY = "local-assessment-demo"
 
 결과의 `assessment.status`는 `NORMAL_SUSPECTED`, `ABNORMAL_SUSPECTED`, `INSUFFICIENT_DATA` 중 하나입니다. 해당 대상의 참고음이 없거나 시동·공회전 조건이 맞지 않으면 특징을 표시하고 판단을 보류합니다. GPT 호출에 실패해도 분석은 완료되며 `ASSESSMENT_GENERATION_FAILED` 경고를 남깁니다.
 
-### 점화 계통 참고음 여러 쌍 등록
+### 분석 항목별 참고음 여러 쌍 등록
 
-`ASSESSMENT_REFERENCE_DIR` 아래 `ignition_idle/` 폴더에 정상·이상 참고음 한 쌍당 JSON 파일 하나를 둡니다. 파일명에서 `.json`을 뺀 값이 결과에 표시할 세트 ID입니다. 영문, 숫자, 밑줄, 하이픈으로 중립적인 ID를 붙입니다. 두 녹음 모두 공회전으로 확인된 세트만 이 폴더에 등록합니다.
+`ASSESSMENT_REFERENCE_DIR/<분석 항목>/<세트 ID>.json`에 정상·이상 참고음 한 쌍당 JSON 파일 하나를 둡니다. 파일명에서 `.json`을 뺀 값이 결과에 표시할 세트 ID입니다. 영문, 숫자, 밑줄, 하이픈으로 중립적인 ID를 붙입니다.
+
+| 분석 항목 폴더 | 한 세트에 허용되는 녹음 조건 |
+| --- | --- |
+| `drive_belt_system/` · 겉벨트·텐셔너 | 공회전 |
+| `starter_motor/` · 스타터 모터 | 시동 |
+| `timing_chain/` · 타이밍 체인·텐셔너 | 시동 세트 또는 공회전 세트 |
+| `ignition_idle/` · 점화 계통·불규칙 공회전 | 공회전 |
+| `alternator/` · 발전기 풀리·베어링 | 공회전 |
+
+아래는 점화 계통 세트를 생성하는 PowerShell 예입니다. EC2에서 바로 등록할 경우에도 실행 중인 **EC2 분석 작업자**의 `ASSESSMENT_REFERENCE_DIR`가 가리키는 디렉터리 아래에 저장합니다. 브라우저가 올리는 음원용 S3 경로와는 별개입니다.
 
 ```powershell
 New-Item -ItemType Directory -Force data/assessment/ignition_idle
 ..\.venv\Scripts\python.exe -m scripts.prepare_assessment --target ignition_idle --normal "C:\녹음\normal.wav" --abnormal "C:\녹음\abnormal.wav" --contexts "C:\녹음\context.json" --output data/assessment/ignition_idle/IDLE-01.json
 ```
 
-조건 JSON의 `normalReference`와 `abnormalReference` 양쪽에 `operatingState`를 `IDLE`로 적습니다. 차종, 녹음 위치, 예열 상태, 전기 부하, RPM은 확인한 값만 적습니다. 예를 들어 `{"normalReference":{"operatingState":"IDLE"},"abnormalReference":{"operatingState":"IDLE"}}`는 공회전 외의 조건이 미상인 세트입니다.
+조건 JSON의 `normalReference`와 `abnormalReference` 양쪽에 확인된 `operatingState`를 같은 값으로 적습니다. 공회전은 `IDLE`, 시동은 `STARTUP`입니다. 타이밍 체인도 한 세트 안에서는 두 녹음의 조건을 맞춥니다. 차종, 녹음 위치, 예열 상태, 전기 부하, RPM은 확인한 값만 적습니다. 예를 들어 `{"normalReference":{"operatingState":"IDLE"},"abnormalReference":{"operatingState":"IDLE"}}`는 공회전 외의 조건이 미상인 세트입니다.
 
-서버를 다시 시작하면 폴더의 세트를 읽습니다. 공회전 세트 중 두 참고음과 일치하는 조건이 많은 순으로 고르고, 동률이면 차이가 확인된 조건이 적은 세트, RPM 차이가 작은 세트, 세트 ID 순으로 고릅니다. 두 참고음 모두 검사음과 150rpm 이내이면 RPM 조건이 비슷한 것으로 셉니다. 150rpm은 참고음 선택을 위한 초기 설정값입니다. 결과에는 선택된 ID와 비교 조건을 표시하며 GPT에는 선택된 정상·이상 한 쌍만 보냅니다.
+작업자를 다시 시작하면 폴더의 세트를 읽습니다. 검사음과 시동·공회전 조건이 같은 세트 중 두 참고음과 일치하는 조건이 많은 순으로 고릅니다. 동률이면 차이가 확인된 조건이 적은 세트, RPM 차이가 작은 세트, 세트 ID 순으로 고릅니다. 두 참고음 모두 검사음과 150rpm 이내이면 RPM 조건이 비슷한 것으로 셉니다. 150rpm은 참고음 선택을 위한 초기 설정값입니다. 결과에는 선택된 ID와 비교 조건을 표시하며 GPT에는 선택된 정상·이상 한 쌍만 보냅니다. 같은 작동 조건의 세트가 없으면 판정을 보류합니다.
 
-점화 계통 세트 폴더가 비면 기존 `ignition_idle.json`을 사용합니다. `ASSESSMENT_REFERENCE_FILE`을 지정한 경우 그 파일의 분석 항목은 해당 파일을 우선합니다. 팀이 정답을 평가하는 검사음은 참고음으로 겸용하지 않습니다.
+항목 폴더가 없거나 비어 있으면 기존 `<분석 항목>.json`을 사용합니다. `ASSESSMENT_REFERENCE_FILE`을 지정한 경우 그 파일의 분석 항목은 해당 파일을 우선합니다. 팀이 정답을 평가하는 검사음은 참고음으로 겸용하지 않습니다.
 
 ### 녹음 상황 자동 추정
 

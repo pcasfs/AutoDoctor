@@ -69,7 +69,6 @@ class Worker:
                 processed_key = self.storage.save_wav(job["vehicle_id"], aid, wav)
             history = self.db.history(job["vehicle_id"], self.settings.history_candidates, 0, before=job["created_at"])
             comparison = compare_history(features, context, history, self.settings.history_references)
-            comparison["baseline"] = baseline_comparison(features, context, history)
             assessment = {"status": "INSUFFICIENT_DATA", "modelVersion": None, "anomalyScore": None}
             if target is not None:
                 sample_context = SampleContext.model_validate({key: context[key] for key in SampleContext.model_fields if key in context})
@@ -79,6 +78,14 @@ class Worker:
                 assessment = summarize_assessment(target, sample, self.assessment_references.get(target), self.settings)
                 if inference is not None:
                     assessment["analysisLimitations"].insert(0, "시동·공회전 구분은 녹음에서 추정한 조건이에요.")
+            baseline = comparison["baseline"] = baseline_comparison(
+                features, context, history, self.db.baselines(job["vehicle_id"], job["created_at"]))
+            if baseline["status"] in {"NO_BASELINE", "BASELINE_RESET"}:
+                if assessment.get("provider") == "NXTCLOUD_GPT" and assessment["status"] == "NORMAL_SUSPECTED":
+                    baseline["status"] = "CONFIRMATION_REQUIRED"
+                else:
+                    baseline["status"] = "REGISTRATION_HELD"
+                    baseline["assessmentStatus"] = assessment["status"]
             report, provider, warning = generate_report(features, self.settings, comparison, assessment,
                                                         {**context, "operatingState": recording_state(context, features)},
                                                         operating_state=context.get("operatingState"))

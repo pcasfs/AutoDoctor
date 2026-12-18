@@ -11,6 +11,24 @@ class AnalysisSubmissionError(Exception):
         self.status_code = status_code
 
 
+def confirm_baseline(db, aid):
+    analysis = db.analysis(aid)
+    if analysis is None:
+        raise AnalysisSubmissionError(404, "ANALYSIS_NOT_FOUND")
+    result = analysis.get("result") or {}
+    assessment = result.get("assessment", {})
+    if (analysis["status"] != "COMPLETED"
+            or result.get("comparison", {}).get("baseline", {}).get("status") != "CONFIRMATION_REQUIRED"
+            or assessment.get("provider") != "NXTCLOUD_GPT" or assessment.get("status") != "NORMAL_SUSPECTED"):
+        raise AnalysisSubmissionError(409, "BASELINE_NOT_ELIGIBLE")
+    if not analysis.get("baselineConfirmedAt"):
+        db.confirm_baseline(aid)
+        analysis = db.analysis(aid)
+    if not analysis or not analysis.get("baselineConfirmedAt"):
+        raise AnalysisSubmissionError(409, "BASELINE_NOT_ELIGIBLE")
+    return analysis
+
+
 def submit_analysis(db, storage, request):
     upload = db.upload(str(request.uploadId))
     if not upload:

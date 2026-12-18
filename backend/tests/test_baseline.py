@@ -6,7 +6,7 @@ import pytest
 import soundfile as sf
 from fastapi.testclient import TestClient
 
-from app import report
+from app import report, worker
 from app.audio import extract_features, spectral_profile, tonal_peaks
 from app.baseline import baseline_comparison, sound_change
 from app.comparison import PREPROCESSING_VERSION
@@ -53,7 +53,7 @@ def features(signal):
 
 
 def record(name, signal, created, **context):
-    return {"analysisId": name, "createdAt": created, "status": "COMPLETED", "recordingContext": {**CONTEXT, **context},
+    return {"baselineConfirmedAt": created, "analysisId": name, "createdAt": created, "status": "COMPLETED", "recordingContext": {**CONTEXT, **context},
             "result": {"features": features(signal), "preprocessingVersion": PREPROCESSING_VERSION}}
 
 
@@ -189,42 +189,77 @@ def test_muted_microphone_with_a_constant_offset_is_silent(tmp_path):
         extract_features(source, tmp_path / "out.wav", Settings(_env_file=None))
 
 
-def test_api_stores_the_first_recording_and_compares_later_ones(tmp_path):
+def gpt_result(status):
+    return {"provider": "NXTCLOUD_GPT", "status": status, "modelVersion": "test-model",
+            "reason": "Test assessment.", "observedFeatures": [], "analysisLimitations": []}
+
+
+def test_api_requires_confirmation_before_using_a_baseline(tmp_path, monkeypatch):
     settings = Settings(_env_file=None, data_dir=tmp_path, storage_mode="local", report_mode="local", api_key="")
+    verdicts = iter(("ABNORMAL_SUSPECTED", "NORMAL_SUSPECTED", "INSUFFICIENT_DATA",
+                     "NORMAL_SUSPECTED", "INSUFFICIENT_DATA", "ABNORMAL_SUSPECTED"))
+    monkeypatch.setattr(worker, "summarize_assessment", lambda *args: gpt_result(next(verdicts)))
     with TestClient(create_app(settings)) as client:
-        def analyze(signal):
-            body = {"vehicleId": "my-car", "uploadId": upload(client, wav(signal)), "recordingContext": CONTEXT}
-            return wait_result(client, client.post("/analyses", json=body).json()["analysisId"])["result"]
+        def analyze(signal, **context):
+            body = {"vehicleId": "my-car", "uploadId": upload(client, wav(signal)),
+                    "recordingContext": {**CONTEXT, "targetSystem": "ignition_idle", **context}}
+            return wait_result(client, client.post("/analyses", json=body).json()["analysisId"])
 
-        first = analyze(engine(seed=0))
-        assert first["comparison"]["baseline"] == {"status": "NO_BASELINE"}
-        assert first["report"]["trafficLight"] == "BASELINE" and "기준음으로 저장" in first["report"]["summary"]
+        def confirm(analysis):
+            return client.post(f"/analyses/{analysis['analysisId']}/baseline", json={})
 
-        same = analyze(0.4 * engine(seed=1))
-        assert same["comparison"]["baseline"]["level"] == "SIMILAR" and same["report"]["trafficLight"] == "SAME"
+        abnormal = analyze(engine(seed=3) + squeal())
+        assert abnormal["result"]["comparison"]["baseline"]["status"] == "REGISTRATION_HELD"
+        assert confirm(abnormal).status_code == 409
 
-        changed = analyze(engine(seed=2) + squeal(seed=3))
-        baseline = changed["comparison"]["baseline"]
+        unconfirmed = analyze(engine(seed=0))
+        assert unconfirmed["result"]["comparison"]["baseline"]["status"] == "CONFIRMATION_REQUIRED"
+        assert not unconfirmed["baselineConfirmedAt"]
+
+        uncertain = analyze(engine(seed=1))
+        assert uncertain["result"]["comparison"]["baseline"]["status"] == "REGISTRATION_HELD"
+        assert confirm(uncertain).status_code == 409
+
+        normal = analyze(engine(seed=2))
+        saved = confirm(normal)
+        assert saved.status_code == 200
+        assert confirm(normal).json()["baselineConfirmedAt"] == saved.json()["baselineConfirmedAt"]
+
+        changed = analyze(engine(seed=4) + squeal(seed=3))
+        baseline = changed["result"]["comparison"]["baseline"]
+        assert baseline["baseline"]["analysisId"] == normal["analysisId"]
         assert baseline["level"] == "CLEAR_CHANGE" and len(baseline["curve"]["changeDb"]) == 48
-        assert changed["report"]["trafficLight"] == "WATCH" and baseline["summary"] in changed["report"]["summary"]
 
-        again = analyze(engine(seed=4) + squeal(seed=5))
-        assert again["comparison"]["baseline"]["repeated"] and again["report"]["trafficLight"] == "SHOP"
+        reset = analyze(engine(seed=5) + squeal(), baselineReset=True)
+        assert reset["result"]["comparison"]["baseline"]["status"] == "REGISTRATION_HELD"
+        assert confirm(reset).status_code == 409
 
 
-def test_cloud_history_keeps_what_the_comparison_needs(cloud):  # noqa: F811
+def test_cloud_history_keeps_what_the_comparison_needs(cloud, monkeypatch):  # noqa: F811
+    from lambda_handler import handler
+
     settings, db, storage = cloud
-    results = []
-    for seed in (0, 1):
+    monkeypatch.setattr(worker, "summarize_assessment", lambda *args: gpt_result("NORMAL_SUSPECTED"))
+    monkeypatch.setattr("lambda_handler.cloud_services", lambda: (db, storage, settings))
+
+    def analyze(seed):
         item = db.create_upload("audio/wav")
         storage.s3.put_object(Bucket=settings.s3_bucket, Key=item["object_key"], Body=wav(engine(seed=seed)), ContentType="audio/wav")
         storage.check(item)
-        aid = db.enqueue(AnalysisRequest(vehicleId="cloud-car", uploadId=item["id"], recordingContext=CONTEXT))
+        aid = db.enqueue(AnalysisRequest(vehicleId="cloud-car", uploadId=item["id"],
+                         recordingContext={**CONTEXT, "targetSystem": "ignition_idle"}))
         Worker(db, storage, settings).process(db.claim())
-        results.append(db.analysis(aid)["result"])
-    assert results[0]["report"]["trafficLight"] == "BASELINE"
-    assert results[1]["comparison"]["baseline"]["status"] == "COMPARED"
-    assert results[1]["report"]["trafficLight"] == "SAME"
+        return db.analysis(aid)
+
+    initial = analyze(0)
+    assert initial["result"]["comparison"]["baseline"]["status"] == "CONFIRMATION_REQUIRED"
+    event = {"version": "2.0", "routeKey": "POST /analyses/{analysisId}/baseline",
+             "pathParameters": {"analysisId": initial["analysisId"]}}
+    assert handler(event, None)["statusCode"] == 200
+    assert db.analysis(initial["analysisId"])["baselineConfirmedAt"]
+    later = analyze(1)["result"]
+    assert later["comparison"]["baseline"]["status"] == "COMPARED"
+    assert later["report"]["trafficLight"] == "SAME"
 
 
 def test_a_recording_whose_situation_was_inferred_from_the_sound_is_compared_like_an_idle_one():

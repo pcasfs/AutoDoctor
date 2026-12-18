@@ -86,6 +86,39 @@ test('S3 업로드에서 보고서까지 표시하고 비교 대상이 없으면
   assert.equal(app.get('result-scope').textContent, '녹음 특징 요약');
 });
 
+test('정상 의심 녹음은 결과에서 사용자가 눌러야 기준음으로 저장한다', async () => {
+  const analysis = { ...completed, result: {
+    ...completed.result,
+    assessment: { provider: 'NXTCLOUD_GPT', status: 'NORMAL_SUSPECTED' },
+    comparison: { baseline: { status: 'CONFIRMATION_REQUIRED' } },
+  } };
+  const app = setup([{ status: 201, body: uploaded }, { status: 204, body: null },
+    { status: 202, body: created }, { status: 200, body: analysis },
+    { status: 200, body: { ...analysis, baselineConfirmedAt: '2026-12-18T00:00:00Z' } }]);
+  app.select('record.wav', 1024);
+  await app.analyze();
+  assert.equal(app.calls.length, 4);
+  const button = app.get('baseline-confirm');
+  assert.equal(button.hidden, false);
+  await button.onclick();
+  assert.equal(new URL(app.calls[4].url).pathname, '/api/analyses/analysis-1/baseline');
+  assert.equal(app.calls[4].options.method, 'POST');
+  assert.equal(app.get('baseline-status').textContent, '내 차 기준음을 저장했어요');
+  assert.equal(button.hidden, true);
+});
+
+test('등록 보류 결과에는 기준음 확인 버튼이 없다', async () => {
+  const analysis = { ...completed, result: {
+    ...completed.result, comparison: { baseline: { status: 'REGISTRATION_HELD' } },
+  } };
+  const app = setup([{ status: 201, body: uploaded }, { status: 204, body: null },
+    { status: 202, body: created }, { status: 200, body: analysis }]);
+  app.select('record.wav', 1024);
+  await app.analyze();
+  assert.equal(app.get('baseline-confirm').hidden, true);
+  assert.equal(app.get('baseline-status').textContent, '기준음 등록을 보류했어요');
+});
+
 test('비교 가능한 이전 녹음이 있으면 가장 최근 기록의 측정값 차이만 표시한다', async () => {
   const result = { ...completed, result: { ...completed.result, comparison: {
     status: 'COMPARABLE_HISTORY_FOUND', references: [

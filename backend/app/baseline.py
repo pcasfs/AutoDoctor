@@ -200,11 +200,11 @@ def _describe(change, repeated):
     return " ".join(parts)
 
 
-def baseline_comparison(features, context, history):
+def baseline_comparison(features, context, history, baselines=None):
     """Compare this recording with the car's baseline.
 
-    The baseline is the earliest earlier recording made under the same conditions, or the newest
-    one the driver marked as a new baseline (after a repair, or after changing the phone position).
+    The baseline is the earliest confirmed recording under the same conditions since
+    the most recent confirmed reset, if there is one.
     `history` is newest first.
     """
     context = {**context, "operatingState": recording_state(context, features)}
@@ -220,7 +220,8 @@ def baseline_comparison(features, context, history):
     if context.get("baselineReset"):
         return {"status": "BASELINE_RESET"}
     candidates = []
-    for item in history:
+    confirmed_history = baselines if baselines is not None else [item for item in history if item.get("baselineConfirmedAt")]
+    for item in confirmed_history:
         result = item.get("result") or {}
         old = result.get("features") or {}
         old_context = item.get("recordingContext") or {}
@@ -240,13 +241,25 @@ def baseline_comparison(features, context, history):
     change = sound_change(features, base)
     if change is None:
         return {"status": "UNAVAILABLE"}
+    comparable_history = []
+    for prior in history:
+        if prior["createdAt"] <= item["createdAt"] or prior.get("status") != "COMPLETED":
+            continue
+        result = prior.get("result") or {}
+        old = result.get("features") or {}
+        old_context = prior.get("recordingContext") or {}
+        old_context = {**old_context, "operatingState": recording_state(old_context, old)}
+        if (result.get("preprocessingVersion") == PREPROCESSING_VERSION
+                and old.get("sampleRate") == features["sampleRate"] and usable(old)
+                and _same_shape(features["spectralProfile"], old["spectralProfile"])
+                and _conditions(context, old_context) is not None):
+            comparable_history.append(old)
     repeated = False
-    if change["level"] == "CLEAR_CHANGE" and len(candidates) > 1:
-        # One odd recording is not enough: the change must also be in the recording just before this one.
-        previous = sound_change(candidates[0][1], base)
+    if change["level"] == "CLEAR_CHANGE" and comparable_history:
+        previous = sound_change(comparable_history[0], base)
         repeated = bool(previous and previous["level"] == "CLEAR_CHANGE" and _overlaps(change, previous))
     return {"status": "COMPARED", **change, "repeated": repeated, "conditionsConfirmed": confirmed,
             "baseline": {"analysisId": item["analysisId"], "createdAt": item["createdAt"]},
-            "recordingsSinceBaseline": len(candidates),
+            "recordingsSinceBaseline": len(comparable_history) + 1,
             "thresholdsDb": {"possible": POSSIBLE_DB, "clear": CLEAR_DB},
             "summary": _describe(change, repeated)}

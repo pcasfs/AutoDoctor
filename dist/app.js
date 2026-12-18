@@ -20,7 +20,7 @@ const LIGHTS = {
 };
 const FAILURES = {
   AUDIO_TOO_LONG: '녹음이 너무 길어요. 60초 이하로 잘라서 다시 올려 주세요.',
-  AUDIO_TOO_SHORT: '녹음이 너무 짧아요. 최소 1초, 기준음과 비교하려면 5초 이상 녹음해 주세요.',
+  AUDIO_TOO_SHORT: '소리를 분석하려면 1초 이상 녹음해 주세요.',
   AUDIO_SILENT: '소리가 거의 녹음되지 않았어요. 마이크가 가려지지 않았는지 확인하고 다시 녹음해 주세요.',
   AUDIO_DECODE_FAILED: '파일을 읽지 못했어요. WAV, MP3, M4A, MP4 파일인지 확인해 주세요.',
   INVALID_AUDIO: '오디오 데이터가 손상됐어요. 다시 녹음해 주세요.',
@@ -32,7 +32,10 @@ const FAILURES = {
 const BASELINE_NOTES = {
   NO_BASELINE: ['이 녹음이 내 차의 기준음이 됐어요', '같은 차량 ID로 같은 조건에서 다시 녹음하면, 이 녹음과 비교해 달라진 점을 알려 드려요.'],
   BASELINE_RESET: ['새 기준음으로 저장했어요', '다음 녹음부터는 이 녹음과 비교해요.'],
-  RECORDING_TOO_SHORT: ['녹음이 짧아 기준음과 비교하지 못했어요', '공회전 소리를 5초 이상, 가능하면 10초 이상 녹음해 주세요.'],
+  CONFIRMATION_REQUIRED: ['평소 소리인지 확인해 주세요', 'GPT 비교 결과가 정상 의심이에요. 평소와 같은 소리였다면 내 차 기준음으로 저장할 수 있어요.'],
+  REGISTRATION_HELD: ['기준음 등록을 보류했어요', '이번 녹음은 분석 기록으로 저장했어요. 기준음은 GPT 비교에서 정상 의심으로 나온 공회전 녹음으로 등록할 수 있어요.'],
+  CONFIRMED: ['내 차 기준음을 저장했어요', '이 차량을 같은 조건에서 다시 녹음하면 이번 녹음과 비교해요.'],
+  RECORDING_TOO_SHORT: ['소리 분석은 완료했어요', '내 차 기준음을 등록하거나 이전 기준음과 비교하려면 공회전 소리를 5초 이상 녹음해 주세요.'],
   RECORDING_CLIPPED: ['소리가 찌그러져 기준음과 비교하지 않았어요', '휴대폰을 조금 더 멀리 두고 다시 녹음해 주세요.'],
   IDLE_ONLY: ['기준음 비교는 공회전 녹음에서 제공해요', '시동 소리는 순간적이라 녹음마다 차이가 커요. 공회전 상태로 녹음하면 평소 소리와 비교해 드려요.'],
 };
@@ -369,10 +372,34 @@ if (typeof ResizeObserver !== 'undefined' && $('baseline-figure')) {
     if (chartShown && shown && Math.max(280, shown) !== chartShown.width) drawBaselineChart(chartShown.baseline);
   }).observe($('baseline-figure'));
 }
-function renderBaseline(baseline) {
+function renderBaseline(baseline, analysis) {
   const panel = $('baseline-panel');
   if (!panel) return;
-  const note = BASELINE_NOTES[baseline.status];
+  const note = BASELINE_NOTES[analysis.baselineConfirmedAt ? 'CONFIRMED' : baseline.status];
+  const button = $('baseline-confirm');
+  const feedback = $('baseline-confirm-error');
+  if (button && feedback) {
+    button.hidden = !!analysis.baselineConfirmedAt || baseline.status !== 'CONFIRMATION_REQUIRED';
+    button.disabled = false;
+    feedback.hidden = true;
+    const confirm = async () => {
+      button.disabled = true;
+      feedback.hidden = true;
+      try {
+        const saved = await send(endpoint(baseUrl(), `analyses/${analysis.analysisId}/baseline`),
+          apiOptions(undefined, 'POST', {}));
+        if (!saved.baselineConfirmedAt) throw new Error('기준음 저장을 확인하지 못했어요.');
+        if ($('result-panel').hidden || button.onclick !== confirm) return;
+        renderBaseline(baseline, saved);
+      } catch {
+        if (button.onclick !== confirm) return;
+        feedback.textContent = '기준음을 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.';
+        feedback.hidden = false;
+        button.disabled = false;
+      }
+    };
+    button.onclick = confirm;
+  }
   const compared = baseline.status === 'COMPARED';
   panel.hidden = !compared && !note;
   if (panel.hidden) return;
@@ -426,7 +453,7 @@ function result(analysis) {
     : baseline.status === 'COMPARED' ? '내 차 기준음과 비교했어요'
     : report.trafficLight === 'BASELINE' ? '내 차 기준음을 저장했어요'
     : assessmentFailed ? '판정 결과를 받지 못했어요' : '소리 특징을 확인했어요';
-  renderBaseline(baseline);
+  renderBaseline(baseline, analysis);
   $('assessment-panel').hidden = !assessed || !assessment.reason;
   $('assessment-reason').textContent = assessed ? assessment.reason || '' : '';
   $('result-notice').textContent = assessed ? '참고음과 비교한 결과입니다. 실제 차량 상태는 별도 점검이 필요해요.' : '';

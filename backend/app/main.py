@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import APIKeyHeader
 from fastapi.responses import JSONResponse
 
-from .analyses import AnalysisSubmissionError, submit_analysis
+from .analyses import AnalysisSubmissionError, confirm_baseline, submit_analysis
 from .config import Settings
 from .db import Database
 from .dynamo import DynamoDatabase
@@ -104,6 +104,13 @@ def create_app(settings=None):
     def analyse(body: AnalysisRequest):
         try:
             return submit_analysis(db, storage, body)
+        except AnalysisSubmissionError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from exc
+
+    @app.post("/analyses/{analysis_id}/baseline", dependencies=secured)
+    def save_baseline(analysis_id: UUID):
+        try:
+            return confirm_baseline(db, str(analysis_id))
         except AnalysisSubmissionError as exc:
             raise HTTPException(exc.status_code, str(exc)) from exc
 
