@@ -264,6 +264,15 @@ test('하이쿠 보고서의 출처를 결과 화면에 표시한다', async () 
   assert.equal(app.get('report-provider').textContent, 'Claude Haiku 5.5 보고서');
 });
 
+test('게이트웨이 GPT 맞춤 보고서의 출처를 결과 화면에 표시한다', async () => {
+  const result = { ...completed, result: { ...completed.result, reportProvider: 'NXTCLOUD_GPT' } };
+  const app = setup([{ status: 201, body: uploaded }, { status: 204, body: null },
+    { status: 202, body: created }, { status: 200, body: result }, { status: 200, body: { items: [] } }]);
+  app.select('record.wav', 1024);
+  await app.analyze();
+  assert.equal(app.get('report-provider').textContent, 'GPT 맞춤 보고서');
+});
+
 test('판정과 두 가지 다음 행동을 먼저 보여주고 상세 내용은 접는다', async () => {
   const result = { ...completed, result: { ...completed.result,
     reportProvider: 'NXTCLOUD_HAIKU',

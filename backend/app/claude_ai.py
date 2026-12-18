@@ -1,11 +1,14 @@
-"""Claude API calls for personalized reports and symptom triage (AI 문진).
+"""Model calls for personalized reports and symptom triage (AI 문진).
 
+The organisers' gateway (GPT) is the default route, so one key covers every model call.
+A direct Claude API key is an optional second route.
 Every call has a deterministic fallback, so the service keeps working without a key.
 """
 
 import json
 import logging
 import re
+import urllib.request
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -14,6 +17,10 @@ from .models import TARGET_LABELS, TARGET_STATES, TargetSystem
 
 logger = logging.getLogger(__name__)
 DEFAULT_MODEL = "claude-opus-5-5"
+GATEWAY_URL = "https://bedrock.nxtcloud.kr/v1/chat/completions"
+GATEWAY_MODEL = "bedrock-gpt-6.1-sol"
+# The gateway cannot enforce an output format, so the prompt carries the schema and the reply is validated.
+JSON_ONLY = "\n\n아래 JSON 스키마에 맞는 JSON 객체 하나만 출력하세요. 다른 글은 쓰지 마세요.\n"
 
 LEVEL_GUIDES = {
     "beginner": ("운전자는 자동차 정비를 잘 모릅니다. 전문 용어와 수치는 꼭 필요할 때만 쓰고, "
@@ -60,6 +67,7 @@ TRIAGE_SYSTEM = """당신은 차량 소리 분석 서비스 '카닥터'의 문�
 - suspects는 가능성이 높은 순서. recommendedTarget은 첫 번째 의심 대상과 같게 하세요.
 - operatingState는 recommendedTarget의 녹음 조건 중 하나여야 합니다.
 - 이 서비스는 차를 세워 둔 상태에서 엔진룸 소리(공회전·시동)만 분석합니다. 증상이 브레이크, 서스펜션(방지턱·요철), 타이어·휠 베어링(차 속도에 따라 변하는 소리), 배기·머플러, 조향 장치, 변속기, 실내 잡소리처럼 5개 대상과 관련이 적으면 억지로 고르지 마세요. suspects와 recordingGuide는 비우고 recommendedTarget과 operatingState는 null로 두세요. scopeNote에는 이 서비스로 확인하기 어려운 이유와 권하는 조치를 두 문장 이내로 쓰고, 제동·조향처럼 안전과 관련되면 정비소 점검을 권하세요.
+- 세워 둔 차에서 핸들을 돌릴 때 나는 끽끽·끼익 소리는 조향 펌프를 돌리는 겉벨트가 미끄러지는 소리일 수 있으니 범위 안으로 보고 겉벨트를 의심하세요.
 - 5개 대상과 관련이 있으면 scopeNote는 null입니다. 증상이 막연하기만 하면 범위 밖으로 보지 말고 대상을 고르되, followUpQuestion으로 언제 어디서 나는 소리인지 물으세요.
 - followUpQuestion: 의심 대상을 좁히는 질문 하나. 범위 밖이면 차를 세워 둔 공회전 상태에서도 같은 소리가 나는지 물으세요.
 - recordingGuide: 휴대폰으로 녹음하는 방법 3단계 이내 (위치, 거리, 시간, 엔진 상태)
@@ -109,9 +117,47 @@ def _parse(api_key, model, system, payload, output_format, max_tokens):
     return response.parsed_output
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # never forward the bearer key to another host
+
+
+def _gateway_post(gateway_key, body, timeout):
+    """Standard library only, so the Lambda bundle needs no HTTP package."""
+    request = urllib.request.Request(
+        GATEWAY_URL, data=json.dumps(body).encode("utf-8"),
+        headers={"Authorization": f"Bearer {gateway_key}", "Content-Type": "application/json"})
+    with urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout) as response:
+        return json.load(response)["choices"][0]["message"]["content"]
+
+
+def unwrap_json(raw):
+    wrapped = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", (raw or "").strip(), flags=re.IGNORECASE | re.DOTALL)
+    return wrapped.group(1) if wrapped else raw
+
+
+def _gateway_parse(gateway_key, system, payload, output_format, max_tokens, timeout=20):
+    """Same prompt and input as _parse, sent to the gateway's OpenAI-compatible chat API."""
+    schema = json.dumps(output_format.model_json_schema(), ensure_ascii=False)
+    raw = _gateway_post(gateway_key, {
+        "model": GATEWAY_MODEL, "max_tokens": max_tokens,
+        "messages": [{"role": "system", "content": system + JSON_ONLY + schema},
+                     {"role": "user", "content": json.dumps(payload, ensure_ascii=False, allow_nan=False)}],
+    }, timeout)
+    return output_format.model_validate_json(unwrap_json(raw))
+
+
+def _report_payload(report_input, driver_level):
+    return {**report_input, "writingGuide": LEVEL_GUIDES.get(driver_level, LEVEL_GUIDES["beginner"])}
+
+
 def claude_report(api_key, model, report_input, driver_level):
-    payload = {**report_input, "writingGuide": LEVEL_GUIDES.get(driver_level, LEVEL_GUIDES["beginner"])}
-    return _parse(api_key, model, REPORT_SYSTEM, payload, ClaudeReport, 4000)
+    return _parse(api_key, model, REPORT_SYSTEM, _report_payload(report_input, driver_level), ClaudeReport, 4000)
+
+
+def gateway_report(gateway_key, report_input, driver_level):
+    return _gateway_parse(gateway_key, REPORT_SYSTEM, _report_payload(report_input, driver_level), ClaudeReport, 4000,
+                          timeout=60)
 
 
 # --- AI 문진 (symptom triage) -------------------------------------------------
@@ -179,16 +225,18 @@ def rule_triage(symptom):
         followUpQuestion=FOLLOW_UPS[target], recordingGuide=guide, scopeNote=None)
 
 
-def triage(symptom, vehicle_model=None, mileage_km=None, *, api_key="", model=None):
-    """Returns (result dict, provider)."""
-    if api_key:
+def triage(symptom, vehicle_model=None, mileage_km=None, *, api_key="", model=None, gateway_key=""):
+    """Returns (result dict, provider). The gateway key is used first; the Claude key is the second route."""
+    if gateway_key or api_key:
         try:
             system = TRIAGE_SYSTEM.format(
                 targets=json.dumps(TARGET_LABELS, ensure_ascii=False),
                 states=json.dumps({k: sorted(v) for k, v in TARGET_STATES.items()}))
-            result = _parse(api_key, model, system,
-                            {"symptom": symptom, "vehicleModel": vehicle_model, "mileageKm": mileage_km},
-                            TriageResult, 2000)
+            payload = {"symptom": symptom, "vehicleModel": vehicle_model, "mileageKm": mileage_km}
+            if gateway_key:
+                result, provider = _gateway_parse(gateway_key, system, payload, TriageResult, 2000), "NXTCLOUD_GPT"
+            else:
+                result, provider = _parse(api_key, model, system, payload, TriageResult, 2000), "CLAUDE"
             if not result.suspects or result.recommendedTarget is None:
                 result = out_of_scope(result.followUpQuestion or SCOPE_QUESTION, result.scopeNote or SCOPE_NOTE)
             else:
@@ -197,7 +245,7 @@ def triage(symptom, vehicle_model=None, mileage_km=None, *, api_key="", model=No
                 result.suspects = result.suspects[:3]
                 result.recordingGuide = result.recordingGuide[:3]
                 result.scopeNote = None
-            return result.model_dump(), "CLAUDE"
+            return result.model_dump(), provider
         except Exception as exc:
-            logger.warning("Claude triage failed (%s); using keyword rules", type(exc).__name__)
+            logger.warning("AI triage failed (%s); using keyword rules", type(exc).__name__)
     return rule_triage(symptom).model_dump(), "RULES"

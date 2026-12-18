@@ -23,7 +23,8 @@ from app.audio import extract_features
 from app.comparison import PREPROCESSING_VERSION, compare_history
 from app.config import Settings
 from app.models import ASSESSMENT_LABELS, RecordingContext, StrictModel, TARGET_LABELS, TargetSystem
-from app.report import HAIKU_MODEL_ID, generate_report
+from app.claude_ai import GATEWAY_MODEL
+from app.report import generate_report
 
 
 class EvaluationContext(RecordingContext):
@@ -122,7 +123,7 @@ def main():
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--references", type=Path, default=Path("data/assessment"))
     parser.add_argument("--output", type=Path, help="New directory for results.json and summary.md")
-    parser.add_argument("--live", action="store_true", help="Call the configured GPT and Haiku APIs")
+    parser.add_argument("--live", action="store_true", help="Call the configured gateway GPT API for the assessment and the report")
     args = parser.parse_args()
 
     try:
@@ -151,7 +152,7 @@ def main():
     results = {"startedAt": started.isoformat(), "mode": mode, "preprocessingVersion": PREPROCESSING_VERSION,
                "assessmentModel": GPT_MODEL_ID if args.live else None,
                "assessmentMaxTokens": GPT_ASSESSMENT_MAX_TOKENS if args.live else None,
-               "reportModel": HAIKU_MODEL_ID if args.live else None, "cases": rows}
+               "reportModel": GATEWAY_MODEL if args.live else None, "cases": rows}
     (output / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (output / "summary.md").write_text(markdown(rows), encoding="utf-8")
     print(output.resolve())

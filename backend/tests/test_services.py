@@ -1,10 +1,12 @@
+import io
 import json
+import urllib.error
 from unittest.mock import Mock
 
-import httpx
 import pytest
 from botocore.stub import Stubber
 
+from app import claude_ai
 from app.config import Settings
 from app.db import Database
 from app.models import AnalysisRequest
@@ -68,37 +70,54 @@ def test_valid_bedrock_report_preserves_limitations(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("status", [200, 401, 429])
-def test_nxtcloud_haiku_uses_separate_bearer_key_and_validates_report(monkeypatch, status):
-    payload = {"status": "INSUFFICIENT_DATA", "summary": "하이쿠 보고서", "observedFeatures": [],
-               "analysisLimitations": ["정상 기준 없음"], "recommendedChecks": []}
+def test_nxtcloud_report_uses_gateway_key_and_validates_report(monkeypatch, status):
+    payload = {"summary": "맞춤 보고서", "observedFeatures": [], "analysisLimitations": ["정상 기준 없음"],
+               "recommendedChecks": [], "driverExplanation": "수치 먼저", "mechanicNote": "정비사 메모", "nextActions": []}
 
-    def mock_post(url, **options):
-        assert url == "https://bedrock.nxtcloud.kr/v1/chat/completions"
-        assert options["headers"] == {"Authorization": "Bearer model-key"}
-        assert options["follow_redirects"] is False
-        request_body = options["json"]
-        assert request_body["model"] == "bedrock-haiku"
-        assert request_body["max_tokens"] == 2400
-        assert request_body["messages"][0]["role"] == "system"
-        report_input = json.loads(request_body["messages"][1]["content"])
+    def mock_post(key, body, timeout):
+        assert key == "model-key"
+        assert body["model"] == "bedrock-gpt-6.1-sol" and body["max_tokens"] == 4000
+        assert body["messages"][0]["role"] == "system" and "mechanicNote" in body["messages"][0]["content"]
+        report_input = json.loads(body["messages"][1]["content"])
         assert report_input["currentFeatures"]["dominantFrequencyHz"] == 440
-        assert report_input["recordingSituation"] == "시동 후 차가 멈춰 있을 때"
-        message = {"choices": [{"message": {"content": "```json\n" + json.dumps(payload) + "\n```"}}]}
-        return httpx.Response(status, json=message, request=httpx.Request("POST", url))
+        assert report_input["driver"]["level"] == "experienced" and report_input["trafficLight"]["value"] == "RERECORD"
+        if status != 200:
+            raise urllib.error.HTTPError(claude_ai.GATEWAY_URL, status, "error", None, None)
+        return "```json\n" + json.dumps(payload) + "\n```"
 
-    monkeypatch.setattr("app.report.httpx.post", mock_post)
+    monkeypatch.setattr(claude_ai, "_gateway_post", mock_post)
     settings = Settings(_env_file=None, report_mode="nxtcloud", api_key="app-key", llm_api_key="model-key")
     features = {"durationSeconds": 2, "dominantFrequencyHz": 440, "clippingRatio": 0}
-    report, provider, warning = generate_report(features, settings, operating_state="IDLE")
+    report, provider, warning = generate_report(features, settings, context={"driverLevel": "experienced"},
+                                                operating_state="IDLE")
     if status == 200:
-        assert provider == "NXTCLOUD_HAIKU"
+        assert provider == "NXTCLOUD_GPT"
         assert warning is None
-        assert report["summary"] == "하이쿠 보고서"
+        assert report["summary"] == "맞춤 보고서" and report["mechanicNote"] == "정비사 메모"
         assert len(report["analysisLimitations"]) >= 3
     else:
         assert provider == "LOCAL_FALLBACK"
         assert warning == "REPORT_GENERATION_FAILED"
         assert report["status"] == "INSUFFICIENT_DATA"
+
+
+def test_gateway_post_sends_the_bearer_key_and_refuses_redirects(monkeypatch):
+    seen = {}
+
+    class Opener:
+        def open(self, request, timeout):
+            seen.update(url=request.full_url, auth=request.get_header("Authorization"), timeout=timeout,
+                        body=json.loads(request.data))
+            return io.BytesIO(json.dumps({"choices": [{"message": {"content": "{}"}}]}).encode())
+
+    def build_opener(handler):
+        assert handler().redirect_request(None, None, 302, "Found", {}, "https://example.com") is None
+        return Opener()
+
+    monkeypatch.setattr(claude_ai.urllib.request, "build_opener", build_opener)
+    assert claude_ai._gateway_post("model-key", {"model": "m"}, 20) == "{}"
+    assert seen == {"url": "https://bedrock.nxtcloud.kr/v1/chat/completions", "auth": "Bearer model-key",
+                    "timeout": 20, "body": {"model": "m"}}
 
 
 def test_nxtcloud_requires_model_key():
