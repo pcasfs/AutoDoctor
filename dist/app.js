@@ -14,6 +14,33 @@ const RECORDING_NOTES = {
   ignition_idle: 'RPM과 예열 상태를 알고 있다면 함께 입력하세요.',
   alternator: '공회전 중 녹음 위치와 전기 부하 여부를 기록하세요.',
 };
+const LIGHTS = {
+  SHOP: '🔴 정비소 확인 권장', WATCH: '🟡 지켜보기', SAME: '🟢 평소와 비슷해요',
+  BASELINE: '⚪ 내 차 기준음으로 저장', RERECORD: '🔵 다시 녹음·추가 확인',
+};
+const FAILURES = {
+  AUDIO_TOO_LONG: '녹음이 너무 길어요. 60초 이하로 잘라서 다시 올려 주세요.',
+  AUDIO_TOO_SHORT: '녹음이 너무 짧아요. 최소 1초, 기준음과 비교하려면 5초 이상 녹음해 주세요.',
+  AUDIO_SILENT: '소리가 거의 녹음되지 않았어요. 마이크가 가려지지 않았는지 확인하고 다시 녹음해 주세요.',
+  AUDIO_DECODE_FAILED: '파일을 읽지 못했어요. WAV, MP3, M4A, MP4 파일인지 확인해 주세요.',
+  INVALID_AUDIO: '오디오 데이터가 손상됐어요. 다시 녹음해 주세요.',
+  INVALID_FILE_SIZE: '파일 크기가 허용 범위를 벗어났어요. 20MiB 이하 파일을 올려 주세요.',
+  WORKER_INTERRUPTED: '서버가 분석 도중 다시 시작됐어요. 잠시 뒤 다시 시도해 주세요.',
+  ANALYSIS_FAILED: '분석 중 문제가 생겼어요. 한 번 더 시도하고, 계속 실패하면 WAV 파일로 올려 주세요.',
+  FILE_TOO_LARGE: '파일이 너무 커요. 20MiB 이하 파일을 올려 주세요.',
+};
+const BASELINE_NOTES = {
+  NO_BASELINE: ['이 녹음이 내 차의 기준음이 됐어요', '같은 차량 ID로 같은 조건에서 다시 녹음하면, 이 녹음과 비교해 달라진 점을 알려 드려요.'],
+  BASELINE_RESET: ['새 기준음으로 저장했어요', '다음 녹음부터는 이 녹음과 비교해요.'],
+  RECORDING_TOO_SHORT: ['녹음이 짧아 기준음과 비교하지 못했어요', '공회전 소리를 5초 이상, 가능하면 10초 이상 녹음해 주세요.'],
+  RECORDING_CLIPPED: ['소리가 찌그러져 기준음과 비교하지 않았어요', '휴대폰을 조금 더 멀리 두고 다시 녹음해 주세요.'],
+  IDLE_ONLY: ['기준음 비교는 공회전 녹음에서 제공해요', '시동 소리는 순간적이라 녹음마다 차이가 커요. 공회전 상태로 녹음하면 평소 소리와 비교해 드려요.'],
+};
+const BASELINE_LEVELS = {
+  SIMILAR: '평소(기준음)와 비슷해요', POSSIBLE_CHANGE: '기준음과 조금 달라요',
+  CLEAR_CHANGE: '기준음과 뚜렷하게 달라요', REDUCED: '기준음에 있던 소리가 줄었어요',
+};
+const SVG_NS = 'http://www.w3.org/2000/svg';
 let file = null;
 let objectUrl = null;
 let controller = null;
@@ -103,7 +130,7 @@ async function send(url, options) {
     }
     const detail = failure?.detail || '';
     if (detail === 'BACKEND_UNAVAILABLE') throw new Error('EC2 백엔드에 연결할 수 없습니다. SSH 포트 포워딩과 백엔드 서비스 상태를 확인해 주세요.');
-    throw new Error(`${response.status} ${detail || '요청에 실패했습니다.'}`);
+    throw new Error(FAILURES[detail] || `${response.status} ${detail || '요청에 실패했습니다.'}`);
   }
   if (response.status === 204) return null;
   const text = await response.text();
@@ -176,10 +203,11 @@ function showMechanicNote(analysis, target, comparisonLabel, inspectionTarget) {
     : Number.isFinite(features.durationSeconds) ? `녹음 길이는 약 ${features.durationSeconds.toFixed(1)}초예요.`
     : '';
   const comparison = target && comparisonLabel ? `${target} 참고음 비교 결과는 ‘${comparisonLabel}’이에요.` : '';
-  const note = [conditions.length ? `녹음 상황 · ${conditions.join(' / ')}` : '',
-    [observation, comparison].filter(Boolean).join(' '),
-    inspectionTarget ? `${inspectionTarget} 쪽을 포함해 이 소리가 어디에서 나는지 확인해 주세요.`
-      : '이 녹음에서 소리가 어디에서 나는지 확인할 수 있을까요?'].filter(Boolean).join('\n');
+  const note = analysis.result?.report?.mechanicNote
+    || [conditions.length ? `녹음 상황 · ${conditions.join(' / ')}` : '',
+      [observation, comparison].filter(Boolean).join(' '),
+      inspectionTarget ? `${inspectionTarget} 쪽을 포함해 이 소리가 어디에서 나는지 확인해 주세요.`
+        : '이 녹음에서 소리가 어디에서 나는지 확인할 수 있을까요?'].filter(Boolean).join('\n');
 
   $('mechanic-note-preview').textContent = note;
   $('mechanic-note-select').value = note;
@@ -233,6 +261,146 @@ function showRecordingInference(inference) {
   $('confirmed-situation').value = '';
   $('confirm-recording').disabled = true;
 }
+function hertz(value) { return value >= 1000 ? `${(value / 1000).toFixed(1)}kHz` : `${Math.round(value / 10) * 10}Hz`; }
+function decibels(value) { return `${value > 0 ? '+' : value < 0 ? '−' : ''}${Math.abs(value).toFixed(1)}dB`; }
+function shape(tag, attributes, text) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [name, value] of Object.entries(attributes || {})) node.setAttribute(name, value);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+// Columns above or below a zero line: how much louder or quieter each frequency band is than the baseline.
+// Drawn at the width it is shown at, so labels keep their size on a phone; redrawn when that width changes.
+let chartShown = null;
+function drawBaselineChart(baseline) {
+  const chart = $('baseline-chart');
+  const tip = $('baseline-tip');
+  const centers = baseline.curve.centersHz;
+  const values = baseline.curve.changeDb;
+  const limits = baseline.thresholdsDb;
+  const width = Math.max(280, Math.round(chart.parentElement.clientWidth) || 560);
+  const height = 236, left = 34, right = 8, top = 18, bottom = 30;
+  chartShown = { baseline, width };
+  const plotWidth = width - left - right, half = (height - top - bottom) / 2;
+  const range = Math.ceil((Math.max(limits.clear, ...values.map(Math.abs)) + 1) / 6) * 6;
+  const y = (value) => top + half - (value / range) * half;
+  const slot = plotWidth / values.length, bar = Math.max(1, Math.min(24, slot - 2));
+  const middle = (index) => left + (index + 0.5) * slot;
+  chart.replaceChildren();
+  tip.hidden = true;
+  chart.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  chart.setAttribute('aria-label', `주파수 대역별 소리 크기 변화 그래프. ${baseline.summary || ''}`);
+  for (const tick of [-range, -range / 2, 0, range / 2, range]) {
+    chart.append(shape('line', { x1: left, x2: width - right, y1: y(tick), y2: y(tick), class: tick === 0 ? 'zero' : 'grid' }));
+    chart.append(shape('text', { x: left - 6, y: y(tick) + 4, 'text-anchor': 'end' }, `${tick > 0 ? '+' : tick < 0 ? '−' : ''}${Math.abs(tick)}`));
+  }
+  let lastLabel = -Infinity;
+  for (const tick of [200, 500, 1000, 2000, 4000]) {
+    const index = centers.findIndex((center) => center >= tick);
+    if (index < 1) continue;
+    const before = centers[index - 1], after = centers[index];
+    const x = middle(index - 1 + Math.log(tick / before) / Math.log(after / before));
+    if (x - lastLabel < 46 || width - right - x < 62) continue;
+    lastLabel = x;
+    chart.append(shape('text', { x, y: height - 10, 'text-anchor': 'middle' }, tick >= 1000 ? `${tick / 1000}kHz` : `${tick}Hz`));
+  }
+  chart.append(shape('text', { x: width - right, y: height - 10, 'text-anchor': 'end' }, hertz(centers[centers.length - 1]).replace('.0', '')));
+  const bars = values.map((value, index) => {
+    const x = left + index * slot + (slot - bar) / 2, base = y(0), end = y(value);
+    const radius = Math.min(3, bar / 2, Math.abs(base - end));
+    const turn = end + (base > end ? radius : -radius);
+    const kind = value >= limits.possible ? 'bar-up' : value <= -limits.possible ? 'bar-down' : 'bar-flat';
+    const mark = shape('path', { class: kind, d: `M${x},${base}L${x},${turn}Q${x},${end} ${x + radius},${end}L${x + bar - radius},${end}Q${x + bar},${end} ${x + bar},${turn}L${x + bar},${base}Z` });
+    chart.append(mark);
+    return mark;
+  });
+  // Name the two threshold lines over the widest stretch of bands that stays below them, so no column runs through a name.
+  const labelWidth = 104;
+  let run = { from: 0, to: 0 }, from = -1;
+  for (let index = 0; index <= values.length; index += 1) {
+    if (index < values.length && values[index] < limits.possible - 0.5) { if (from < 0) from = index; continue; }
+    if (from >= 0 && (index - from > run.to - run.from || (index === values.length && (index - from) * slot >= labelWidth))) run = { from, to: index };
+    from = -1;
+  }
+  const labelEnd = run.to === values.length ? width - right - 2
+    : Math.min(width - right - 2, Math.max(left + labelWidth, left + ((run.from + run.to) / 2) * slot + labelWidth / 2));
+  const gap = y(limits.possible) - y(limits.clear);
+  [['clear', '뚜렷한 변화'], ['possible', '조금 달라짐']].forEach(([name, label]) => {
+    const level = y(limits[name]);
+    chart.append(shape('line', { x1: left, x2: width - right, y1: level, y2: level, class: 'limit' }));
+    if (name === 'clear' || gap >= 14) chart.append(shape('text', { x: labelEnd, y: level - 5, 'text-anchor': 'end', class: 'limit-label' }, `${label} +${limits[name]}dB`));
+  });
+  let active = values.reduce((best, value, index) => (Math.abs(value) > Math.abs(values[best]) ? index : best), 0);
+  function show(index) {
+    bars[active].classList.remove('active');
+    active = index;
+    bars[index].classList.add('active');
+    tip.firstElementChild.textContent = decibels(values[index]);
+    tip.lastElementChild.textContent = `${hertz(centers[index])} 부근 · 기준음 대비`;
+    tip.style.left = `${Math.min(width - 70, Math.max(70, middle(index)))}px`;
+    tip.style.top = `${Math.min(y(values[index]), y(0))}px`;
+    tip.hidden = false;
+  }
+  function hide() { bars[active].classList.remove('active'); tip.hidden = true; }
+  values.forEach((value, index) => {
+    const target = shape('rect', { class: 'hit', x: left + index * slot, y: top, width: slot, height: half * 2 });
+    target.addEventListener('pointermove', () => show(index));
+    target.addEventListener('pointerleave', hide);
+    chart.append(target);
+  });
+  chart.onfocus = () => show(active);
+  chart.onblur = hide;
+  chart.onkeydown = (event) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    show(Math.min(values.length - 1, Math.max(0, active + (event.key === 'ArrowRight' ? 1 : -1))));
+  };
+  const rows = $('baseline-table').tBodies[0];
+  rows.replaceChildren();
+  values.forEach((value, index) => {
+    const row = rows.insertRow();
+    row.insertCell().textContent = `${hertz(centers[index])} 부근`;
+    row.insertCell().textContent = decibels(value);
+  });
+}
+if (typeof ResizeObserver !== 'undefined' && $('baseline-figure')) {
+  new ResizeObserver(() => {
+    const shown = Math.round($('baseline-chart').parentElement.clientWidth);
+    if (chartShown && shown && Math.max(280, shown) !== chartShown.width) drawBaselineChart(chartShown.baseline);
+  }).observe($('baseline-figure'));
+}
+function renderBaseline(baseline) {
+  const panel = $('baseline-panel');
+  if (!panel) return;
+  const note = BASELINE_NOTES[baseline.status];
+  const compared = baseline.status === 'COMPARED';
+  panel.hidden = !compared && !note;
+  if (panel.hidden) return;
+  $('baseline-status').textContent = compared
+    ? (baseline.repeated ? '두 번 연속으로 기준음과 뚜렷하게 달라요' : BASELINE_LEVELS[baseline.level] || '')
+    : note[0];
+  $('baseline-summary').textContent = compared ? baseline.summary || '' : note[1];
+  const findings = [];
+  if (compared) {
+    for (const region of baseline.louder || []) {
+      findings.push(`커진 대역 ${hertz(region.bandHz[0])}~${hertz(region.bandHz[1])} · ${decibels(region.changeDb)} · ${region.pattern === 'INTERMITTENT' ? '간헐적으로 나는 소리' : '계속 나는 소리'} · ${region.sound}`);
+    }
+    for (const tone of baseline.newTones || []) findings.push(`새로 생긴 음 ${hertz(tone.frequencyHz)} 부근 · 주변 소리보다 ${decibels(tone.riseDb)} · ${tone.sound}`);
+    for (const region of baseline.quieter || []) findings.push(`줄어든 대역 ${hertz(region.bandHz[0])}~${hertz(region.bandHz[1])} · ${decibels(-region.changeDb)} · ${region.sound}`);
+  }
+  const items = $('baseline-findings');
+  items.replaceChildren();
+  for (const text of findings) {
+    const item = document.createElement('li');
+    item.textContent = text;
+    items.append(item);
+  }
+  $('baseline-figure').hidden = !compared || !baseline.curve;
+  if (compared && baseline.curve) drawBaselineChart(baseline);
+  $('baseline-meta').textContent = compared
+    ? `기준음: ${new Date(baseline.baseline.createdAt).toLocaleString('ko-KR')} 녹음 · 그 뒤 ${baseline.recordingsSinceBaseline}번째 녹음${baseline.conditionsConfirmed ? '' : ' · 예열 상태나 RPM을 입력하지 않아 참고용 비교예요'}`
+    : '';
+}
 function result(analysis) {
   const data = analysis.result || {};
   const report = data.report || {};
@@ -247,13 +415,18 @@ function result(analysis) {
   const assessmentFailed = assessment.provider === 'LOCAL_FALLBACK';
   const target = TARGET_LABELS[assessment.targetSystem || analysis.recordingContext?.targetSystem];
   const inspectionTarget = assessed && assessment.status === 'ABNORMAL_SUSPECTED' ? target : null;
+  const baseline = data.comparison?.baseline || {};
   const scope = $('result-scope');
   if (scope) {
-    scope.textContent = target ? `비교 기준 · ${target} 참고음` : '녹음 특징 요약';
+    scope.textContent = assessed || !['COMPARED', 'NO_BASELINE', 'BASELINE_RESET'].includes(baseline.status)
+      ? (target ? `비교 기준 · ${target} 참고음` : '녹음 특징 요약') : '비교 기준 · 내 차 기준음';
     scope.hidden = false;
   }
   $('result-title').textContent = assessed ? labels[assessment.status] || '판단 불가'
+    : baseline.status === 'COMPARED' ? '내 차 기준음과 비교했어요'
+    : report.trafficLight === 'BASELINE' ? '내 차 기준음을 저장했어요'
     : assessmentFailed ? '판정 결과를 받지 못했어요' : '소리 특징을 확인했어요';
+  renderBaseline(baseline);
   $('assessment-panel').hidden = !assessed || !assessment.reason;
   $('assessment-reason').textContent = assessed ? assessment.reason || '' : '';
   $('result-notice').textContent = assessed ? '참고음과 비교한 결과입니다. 실제 차량 상태는 별도 점검이 필요해요.' : '';
@@ -286,13 +459,26 @@ function result(analysis) {
     LOCAL_TEMPLATE: '기본 보고서 형식',
     LOCAL_FALLBACK: '기본 보고서 형식',
     NXTCLOUD_HAIKU: 'Claude Haiku 5.5 보고서',
+    CLAUDE: 'Claude 맞춤 보고서',
   };
+  const light = $('traffic-light');
+  if (light) {
+    light.hidden = !LIGHTS[report.trafficLight];
+    light.className = `light light-${report.trafficLight || ''}`;
+    light.textContent = LIGHTS[report.trafficLight] || '';
+  }
+  if ($('driver-panel')) {
+    $('driver-explanation').textContent = report.driverExplanation || '';
+    $('driver-panel').hidden = !report.driverExplanation;
+  }
   $('report-provider').textContent = providerLabels[data.reportProvider] || data.reportProvider || '보고서';
   list('observed', report.observedFeatures);
   list('limitations', report.analysisLimitations);
   const checks = report.recommendedChecks || [];
-  list('checks', $('extra-checks') ? checks.slice(0, 2) : checks);
-  list('extra-checks', checks.slice(2));
+  // The steps that follow from the traffic light come first; without them, the report's own first two checks.
+  const actions = report.nextActions?.length && $('extra-checks') ? report.nextActions : null;
+  list('checks', actions || ($('extra-checks') ? checks.slice(0, 2) : checks));
+  list('extra-checks', actions ? checks : checks.slice(2));
   showMechanicNote(analysis, target, assessed ? labels[assessment.status] : null, inspectionTarget);
   const details = $('report-details');
   if (details) details.open = false;
@@ -305,6 +491,57 @@ function delay(signal) {
     function abort() { clearTimeout(timeout); reject(new DOMException('취소됨', 'AbortError')); }
     signal.addEventListener('abort', abort, { once: true });
   });
+}
+async function runTriage() {
+  const symptom = $('symptom').value.trim();
+  if (symptom.length < 2) return error('증상을 2자 이상 적어 주세요.');
+  const mileage = $('mileage').value.trim();
+  const body = { symptom };
+  const vehicleModel = $('vehicle-model').value.trim();
+  if (vehicleModel) body.vehicleModel = vehicleModel;
+  if (mileage && /^\d+$/.test(mileage)) body.mileageKm = Number(mileage);
+  $('error').hidden = true;
+  $('triage-run').disabled = true;
+  $('triage-run').textContent = 'AI가 증상을 살펴보는 중...';
+  try {
+    const data = await send(endpoint(baseUrl(), 'triage'), apiOptions(undefined, 'POST', body));
+    $('triage-provider').textContent = data.provider === 'CLAUDE' ? 'Claude 문진 결과' : '키워드 규칙 기반 결과 (AI 미연결)';
+    const suspects = $('triage-suspects');
+    suspects.replaceChildren();
+    for (const item of data.suspects || []) {
+      const li = document.createElement('li');
+      const name = document.createElement('strong');
+      name.textContent = TARGET_LABELS[item.targetSystem] || item.targetSystem;
+      li.append(name, ` · ${item.reason}`);
+      suspects.append(li);
+    }
+    $('triage-scope-note').textContent = data.scopeNote || '';
+    $('triage-scope').hidden = !data.scopeNote;
+    suspects.hidden = !suspects.children.length;
+    $('triage-recording').hidden = !data.recommendedTarget;
+    $('triage-question').textContent = data.followUpQuestion || '';
+    const guide = $('triage-guide');
+    guide.replaceChildren();
+    for (const step of data.recordingGuide || []) {
+      const li = document.createElement('li');
+      li.textContent = step;
+      guide.append(li);
+    }
+    if (data.recommendedTarget) {
+      const situation = Object.keys(SITUATION_TARGETS).find((key) => SITUATION_TARGETS[key] === data.recommendedTarget);
+      $('recording-situation').value = situation || '';
+      $('target-system').value = situation ? '' : data.recommendedTarget;
+      if (!situation) $('advanced-settings').open = true;
+    }
+    syncRecordingFields();
+    if (data.operatingState && !$('operating-state').disabled) $('operating-state').value = data.operatingState;
+    $('triage-result').hidden = false;
+  } catch (cause) {
+    error(cause.message || '문진 요청에 실패했습니다.');
+  } finally {
+    $('triage-run').disabled = false;
+    $('triage-run').textContent = '의심 부품 찾기';
+  }
 }
 async function analyze() {
   if (!file || controller) return;
@@ -331,6 +568,10 @@ async function analyze() {
     rpm: rpm ? Number(rpm) : null,
   };
   if (targetSystem) recordingContext.targetSystem = targetSystem;
+  const symptom = $('symptom')?.value.trim();
+  if (symptom) recordingContext.symptom = symptom.slice(0, 300);
+  if ($('driver-level')?.value) recordingContext.driverLevel = $('driver-level').value;
+  if ($('baseline-reset')?.checked) recordingContext.baselineReset = true;
   if (vehicleModel) recordingContext.vehicleModel = vehicleModel;
   if (targetSystem === 'alternator' && electricalLoad !== '') recordingContext.electricalLoad = electricalLoad === 'true';
   const base = baseUrl();
@@ -352,13 +593,15 @@ async function analyze() {
       const analysis = await send(endpoint(base, created.statusUrl), apiOptions(signal));
       if (analysis.status === 'COMPLETED') {
         result(analysis);
+        const again = $('baseline-reset');
+        if (again) again.checked = false;
         return;
       }
       if (analysis.status === 'FAILED') {
         if (analysis.errorCode === 'AUDIO_DECODE_FAILED' && fileExtension(selectedFile) === 'mp4') {
           throw new Error('MP4에서 소리를 읽을 수 없어요. 소리가 들어 있는 영상인지 확인해 주세요.');
         }
-        throw new Error(`분석 실패: ${analysis.errorCode || '서버 로그를 확인해 주세요.'}`);
+        throw new Error(FAILURES[analysis.errorCode] || `분석 실패: ${analysis.errorCode || '서버 로그를 확인해 주세요.'}`);
       }
       await delay(signal);
     }
@@ -398,6 +641,7 @@ function reset() {
   stage(0);
   $('drop').focus();
 }
+$('triage-run')?.addEventListener('click', runTriage);
 $('drop').addEventListener('click', () => $('file').click());
 $('change').addEventListener('click', () => { $('file').value = ''; $('file').click(); });
 $('file').addEventListener('change', (event) => selectFile(event.target.files[0]));

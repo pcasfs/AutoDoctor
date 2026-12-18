@@ -117,3 +117,58 @@ main:has(.report-sheet:not([hidden])) .intro {display:none}
   .report-footer .primary {width:100%}
   .recording-confirmation {grid-template-columns:1fr}
 }
+
+.triage {border:1px solid #e8e8e8;border-radius:12px;padding:16px;margin-bottom:18px;display:grid;gap:10px}
+.triage h3 {font-size:15px;margin:0;display:flex;flex-wrap:wrap;gap:8px;align-items:baseline}
+.triage textarea {width:100%;box-sizing:border-box;font:inherit;padding:10px;border:1px solid #ccc;border-radius:8px;resize:vertical}
+.triage ol {margin:0;padding-left:20px;line-height:1.8;font-size:14px;color:#444}
+.triage p {margin:0;font-size:14px}
+.triage .secondary {justify-self:start;padding:8px 14px;border-radius:8px;border:1px solid #333;background:#fff;cursor:pointer;font:inherit}
+.triage .secondary:disabled {opacity:.5;cursor:default}
+.triage-provider {font-size:12px !important;color:#777}
+.light {display:inline-block;font-weight:700;font-size:14px;padding:6px 12px;border-radius:999px;margin:12px 0 0}
+.light-SHOP {background:#fde2e1;color:#a4161a}
+.light-WATCH {background:#fff1c2;color:#7a5600}
+.light-RERECORD {background:#e4ecf7;color:#1f4e8c}
+#driver-explanation, .mechanic-preview {white-space:pre-line}
+.light-SAME {background:#e3f3e6;color:#1d6b2f}
+.light-BASELINE {background:#efefef;color:#444}
+.check {display:flex !important;align-items:flex-start;gap:8px;font-weight:400 !important;font-size:14px !important}
+.check input {width:auto;margin:3px 0 0}
+.check .settings-note {display:block;margin-top:2px}
+.baseline-status {font-size:17px;font-weight:600;color:#171717;margin:0 0 6px}
+.baseline-summary {font-size:15px;color:#444;margin:0 0 8px}
+#baseline-findings:empty {display:none}
+.viz {--viz-up:#ec4647;--viz-down:#257de0;--viz-flat:#b0b0b0;--viz-grid:#e7e7e7;margin:16px 0 8px}
+.viz figcaption {font-size:13px;font-weight:600;color:#171717;display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;margin-bottom:8px}
+.viz-unit {font-weight:400;color:#666}
+.viz-key {font-weight:400;color:#666;font-size:12px;display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin-left:auto}
+.viz-key i {display:inline-block;width:10px;height:10px;border-radius:2px;margin-left:6px}
+.key-up {background:var(--viz-up)} .key-down {background:var(--viz-down)} .key-flat {background:var(--viz-flat)}
+.viz-plot {position:relative}
+.viz svg {display:block;width:100%;height:236px;overflow:visible}
+.viz svg:focus-visible {outline:2px solid #171717;outline-offset:4px}
+.viz .grid {stroke:var(--viz-grid);stroke-width:1}
+.viz .zero {stroke:#bdbdbd;stroke-width:1}
+.viz .limit {stroke:#666;stroke-width:1.5;stroke-dasharray:6 4}
+.viz text {font-size:11px;fill:#666;font-variant-numeric:tabular-nums}
+.viz .limit-label {paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}
+.viz .bar-up {fill:var(--viz-up)} .viz .bar-down {fill:var(--viz-down)} .viz .bar-flat {fill:var(--viz-flat)}
+.viz .hit {fill:transparent}
+.viz .active {filter:brightness(.82)}
+.viz-tip {position:absolute;top:0;transform:translate(-50%,calc(-100% - 6px));pointer-events:none;background:#171717;color:#fff;border-radius:6px;padding:6px 9px;font-size:12px;line-height:1.4;white-space:nowrap;z-index:1}
+.viz-tip strong {display:block;font-size:14px}
+.viz-tip span {color:#d0d0d0}
+.viz details {margin-top:6px;font-size:13px;color:#555}
+.viz summary {cursor:pointer;width:fit-content;padding:4px 0}
+.viz-table {max-height:220px;overflow:auto;border:1px solid #e8e8e8;border-radius:8px;margin-top:6px}
+.viz table {border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+.viz th,.viz td {text-align:left;padding:6px 10px;border-bottom:1px solid #f0f0f0;font-weight:400}
+.viz thead th {font-weight:600;color:#171717;position:sticky;top:0;background:#fff}
+.viz td:last-child,.viz th:last-child {text-align:right}
+.triage-scope {background:#fff1c2;color:#5c4100;border-radius:8px;padding:10px 12px;line-height:1.6}
+.triage-scope strong {display:block}
+#triage-recording {display:grid;gap:10px}
+.triage label {display:grid;gap:6px;color:#444;font-size:13px;font-weight:600}
+.triage input,.triage select {width:100%;min-width:0;padding:11px 12px;border:1px solid #d3d3d3;border-radius:7px;background:#fff;color:#171717;font:inherit;font-weight:400}
+.report-overview .light {margin:0 0 8px}

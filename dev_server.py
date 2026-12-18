@@ -26,7 +26,7 @@ ROUTES = {
         re.compile(rf"/api/analyses/{UUID}"),
         re.compile(rf"/api/vehicles/{VEHICLE}/analyses"),
     ),
-    "POST": (re.compile(r"/api/uploads"), re.compile(r"/api/analyses")),
+    "POST": (re.compile(r"/api/uploads"), re.compile(r"/api/analyses"), re.compile(r"/api/triage")),
     "PUT": (re.compile(rf"/api/uploads/{UUID}/content"),),
 }
 

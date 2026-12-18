@@ -122,7 +122,11 @@ class DynamoDatabase:
                 "anomalyScore": None, "modelVersion": result["assessment"]["modelVersion"],
                 "summary": result["report"]["summary"], "recommendations": result["report"]["recommendedChecks"],
                 "dominantFrequency": features["dominantFrequencyHz"], "rms": features["rms"],
-                "featureSummary": {k: features[k] for k in ("rms", "dominantFrequencyHz", "spectralCentroidHz", "sampleRate")},
+                "featureSummary": {k: features[k] for k in ("rms", "dominantFrequencyHz", "spectralCentroidHz", "sampleRate",
+                                                              # Needed to compare later recordings with this one (baseline.py).
+                                                              "durationSeconds", "clippingRatio", "spectralProfile", "tonalPeaks",
+                                                              "inferredOperatingState")
+                                   if k in features},
                 "preprocessingVersion": result["preprocessingVersion"], "pipelineVersion": result["pipelineVersion"],
                 "reportProvider": result["reportProvider"],
                 "referenceAnalysisIds": [r["analysisId"] for r in result["comparison"]["references"]]}

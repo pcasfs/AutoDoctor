@@ -14,7 +14,8 @@ from .analyses import AnalysisSubmissionError, submit_analysis
 from .config import Settings
 from .db import Database
 from .dynamo import DynamoDatabase
-from .models import AnalysisRequest, UploadRequest
+from .claude_ai import triage
+from .models import AnalysisRequest, TriageRequest, UploadRequest
 from .storage import Storage
 from .uploads import issue_upload
 from .worker import Worker
@@ -91,6 +92,13 @@ def create_app(settings=None):
         finally:
             temporary.unlink(missing_ok=True)
         return {"uploadId": str(upload_id), "bytes": size, "status": "UPLOADED"}
+
+    @app.post("/triage", dependencies=secured)
+    def ai_triage(body: TriageRequest):
+        result, provider = triage(body.symptom, body.vehicleModel, body.mileageKm,
+                                  api_key=settings.anthropic_api_key.get_secret_value().strip(),
+                                  model=settings.claude_model)
+        return {**result, "provider": provider}
 
     @app.post("/analyses", status_code=202, dependencies=secured)
     def analyse(body: AnalysisRequest):
